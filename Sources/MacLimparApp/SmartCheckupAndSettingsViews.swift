@@ -30,6 +30,54 @@ public struct SmartCheckupView: View {
         !appState.moduleScanMetas.isEmpty || startupService.lastScannedAt != nil || !appState.checkupHistory.isEmpty
     }
 
+    private var resolvedLastCheckupDate: Date? {
+        if let explicit = appState.lastCheckupDate { return explicit }
+        if let fromHistory = appState.checkupHistory.first?.runAt { return fromHistory }
+        return appState.moduleScanMetas.values.map({ $0.lastScannedAt }).max()
+    }
+
+    @ViewBuilder
+    private var lastCheckupTimestampSubtitle: some View {
+        if let lastDate = resolvedLastCheckupDate {
+            let elapsedSec = max(0, Date().timeIntervalSince(lastDate))
+            let days = Int(elapsedSec / 86_400)
+            let hours = Int(elapsedSec / 3_600)
+            let mins = Int(elapsedSec / 60)
+            let relText: String = {
+                if mins < 1 { return L.tr("刚刚", "剛剛", "Just now") }
+                if hours < 1 { return L.tr("\(mins) 分钟前", "\(mins) 分鐘前", "\(mins)m ago") }
+                if days < 1 { return L.tr("\(hours) 小时前", "\(hours) 小時前", "\(hours)h ago") }
+                return L.tr("已过 \(days) 天", "已過 \(days) 天", "\(days)d ago")
+            }()
+            let dateStr = Self.checkupDateFormatter.string(from: lastDate)
+            let isLongAgo = (days >= 3)
+
+            VStack(spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: isLongAgo ? "clock.badge.exclamationmark" : "clock")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(L.tr("上次：\(dateStr)", "上次：\(dateStr)", "Last: \(dateStr)"))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                }
+                .foregroundColor(isLongAgo ? Color(red: 1.0, green: 0.85, blue: 0.48) : .white.opacity(0.86))
+
+                Text("(\(relText))")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(isLongAgo ? Color(red: 1.0, green: 0.85, blue: 0.48) : .white.opacity(0.76))
+            }
+        } else {
+            Text(L.tr("尚未体检过", "尚未體檢過", "Never checked yet"))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.72))
+        }
+    }
+
+    private static let checkupDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy/MM/dd HH:mm"
+        return df
+    }()
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -54,19 +102,6 @@ public struct SmartCheckupView: View {
                                     .background(MacLimparTheme.amberGold.opacity(0.28))
                                     .foregroundColor(Color(red: 1.0, green: 0.86, blue: 0.52))
                                     .clipShape(Capsule())
-
-                                if let lastDate = appState.lastCheckupDate ?? appState.moduleScanMetas.values.map({ $0.lastScannedAt }).max() {
-                                    Text(L.tr(
-                                        "上次记录：\(lastDate.formatted(date: .abbreviated, time: .shortened))",
-                                        "上次紀錄：\(lastDate.formatted(date: .abbreviated, time: .shortened))",
-                                        "Last saved: \(lastDate.formatted(date: .abbreviated, time: .shortened))"
-                                    ))
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 8).padding(.vertical, 2)
-                                    .background(Color.white.opacity(0.16))
-                                    .foregroundColor(.white.opacity(0.95))
-                                    .clipShape(Capsule())
-                                }
                             }
 
                             Text(hasAnyPersistedBaseline
@@ -101,34 +136,40 @@ public struct SmartCheckupView: View {
                                 .padding(.horizontal, 10).padding(.vertical, 4)
                                 .background(Color.white.opacity(0.14))
                                 .clipShape(Capsule())
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
 
                         Spacer()
 
-                        Button {
-                            appState.runOneClickSmartCheckup()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: isAnyCheckupRunning ? "rays" : (hasAnyPersistedBaseline ? "arrow.triangle.2.circlepath" : "wand.and.stars"))
-                                Text(isAnyCheckupRunning
-                                     ? L.tr("体检中...", "體檢中...", "Scanning...")
-                                     : (hasAnyPersistedBaseline
-                                        ? L.tr("重新体检", "重新體檢", "Re-Scan")
-                                        : L.tr("开始体检", "開始體檢", "Start Checkup")))
-                                    .font(.system(size: 14, weight: .bold))
+                        VStack(alignment: .center, spacing: 6) {
+                            Button {
+                                appState.runOneClickSmartCheckup()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isAnyCheckupRunning ? "rays" : (hasAnyPersistedBaseline ? "arrow.triangle.2.circlepath" : "wand.and.stars"))
+                                    Text(isAnyCheckupRunning
+                                         ? L.tr("体检中...", "體檢中...", "Scanning...")
+                                         : (hasAnyPersistedBaseline
+                                            ? L.tr("重新体检", "重新體檢", "Re-Scan")
+                                            : L.tr("开始体检", "開始體檢", "Start Checkup")))
+                                        .font(.system(size: 14, weight: .bold))
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(isAnyCheckupRunning ? Color.white.opacity(0.22) : MacLimparTheme.amberGold)
+                                )
+                                .foregroundColor(isAnyCheckupRunning ? .white : Color(red: 0.12, green: 0.14, blue: 0.18))
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(isAnyCheckupRunning ? Color.white.opacity(0.22) : MacLimparTheme.amberGold)
-                            )
-                            .foregroundColor(isAnyCheckupRunning ? .white : Color(red: 0.12, green: 0.14, blue: 0.18))
+                            .buttonStyle(.plain)
+                            .disabled(isAnyCheckupRunning)
+
+                            lastCheckupTimestampSubtitle
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isAnyCheckupRunning)
                     }
                     .padding(22)
                 }
@@ -166,6 +207,7 @@ public struct SmartCheckupView: View {
                                     .background(MacLimparTheme.coralAlert.opacity(0.15))
                                     .foregroundColor(MacLimparTheme.coralAlert)
                                     .clipShape(Capsule())
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -433,6 +475,7 @@ public struct SmartCheckupView: View {
                         .background(tint.opacity(0.12))
                         .foregroundColor(tint)
                         .clipShape(Capsule())
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -453,6 +496,10 @@ public struct SmartCheckupView: View {
                             .lineLimit(1)
                     }
                 }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                appState.selectModule(targetModule)
             }
         }
     }
@@ -635,8 +682,10 @@ public struct MissionControlRightPanel: View {
                                                 .font(.caption)
                                                 .foregroundColor(MacLimparTheme.azulejoBlue)
                                         }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(6)
                                         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.03)))
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }

@@ -174,16 +174,29 @@ public struct MainWorkspaceRootView: View {
                                     .font(.system(size: 10))
                                     .foregroundColor(prefs.hasFullDiskAccess ? MacLimparTheme.emeraldSafe : MacLimparTheme.amberGold)
                             }
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .background(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(appState.activeModule == .settings ? MacLimparTheme.azulejoBlue.opacity(0.15) : Color.clear)
+                                .fill(
+                                    appState.activeModule == .settings
+                                        ? MacLimparTheme.azulejoBlue.opacity(0.16)
+                                        : (appState.hoveredSidebarModule == .settings ? Color.primary.opacity(0.07) : Color.clear)
+                                )
                         )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside {
+                            appState.hoveredSidebarModule = .settings
+                        } else if appState.hoveredSidebarModule == .settings {
+                            appState.hoveredSidebarModule = nil
+                        }
+                    }
                     .padding(.horizontal, 8)
                     .padding(.bottom, 12)
                 }
@@ -211,6 +224,7 @@ public struct MainWorkspaceRootView: View {
                             .padding(.horizontal, 10).padding(.vertical, 4)
                             .background(Color.primary.opacity(0.06))
                             .clipShape(Capsule())
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -277,6 +291,7 @@ public struct MainWorkspaceRootView: View {
 
     private func sidebarButton(_ mod: ModuleIdentifier, _ title: String) -> some View {
         let isSelected = (appState.activeModule == mod)
+        let isHovered = (appState.hoveredSidebarModule == mod)
         let hasRunningJob = (taskCenter.runningOrQueuedJob(for: mod) != nil)
         let badgeCount = sidebarBadgeCount(for: mod)
 
@@ -290,7 +305,7 @@ public struct MainWorkspaceRootView: View {
                 Text(title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                     .foregroundColor(isSelected ? .white : .primary)
-                Spacer()
+                Spacer(minLength: 0)
                 if hasRunningJob {
                     Circle()
                         .fill(isSelected ? .white : MacLimparTheme.amberGold)
@@ -312,14 +327,27 @@ public struct MainWorkspaceRootView: View {
                         .clipShape(Capsule())
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 11)
-            .padding(.vertical, 7.5)
+            .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isSelected ? AnyShapeStyle(MacLimparTheme.heroGradient) : AnyShapeStyle(Color.clear))
+                    .fill(
+                        isSelected
+                            ? AnyShapeStyle(MacLimparTheme.heroGradient)
+                            : (isHovered ? AnyShapeStyle(Color.primary.opacity(0.07)) : AnyShapeStyle(Color.clear))
+                    )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if inside {
+                appState.hoveredSidebarModule = mod
+            } else if appState.hoveredSidebarModule == mod {
+                appState.hoveredSidebarModule = nil
+            }
+        }
         .padding(.horizontal, 8)
     }
 }
@@ -664,6 +692,7 @@ public struct TrashCartDrawerModal: View {
                 .background(isActive ? MacLimparTheme.azulejoBlue : Color.primary.opacity(0.07))
                 .foregroundColor(isActive ? .white : .primary)
                 .clipShape(Capsule())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

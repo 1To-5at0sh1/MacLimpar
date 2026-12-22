@@ -386,6 +386,7 @@ public struct ModuleScanHistoryBar: View {
                                 .background(MacLimparTheme.coralAlert.opacity(0.14))
                                 .foregroundColor(MacLimparTheme.coralAlert)
                                 .clipShape(Capsule())
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -553,6 +554,8 @@ public struct HumanCandidateRow: View {
                 Image(systemName: item.isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .foregroundColor(item.isSelected ? MacLimparTheme.azulejoBlue : .secondary.opacity(0.6))
+                    .padding(4)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(item.hoverImpactNote)

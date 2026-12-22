@@ -17,6 +17,7 @@ public final class AppState: ObservableObject {
     public static let shared = AppState()
 
     @Published public var activeModule: ModuleIdentifier = .smartCheckup
+    @Published public var hoveredSidebarModule: ModuleIdentifier? = nil
     @Published public var showRightMissionControl: Bool = true
     @Published public var globalSearchText: String = ""
     @Published public var showSelectedOnly: Bool = false
