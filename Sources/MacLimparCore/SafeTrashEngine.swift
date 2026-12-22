@@ -23,7 +23,8 @@ public struct TrashBatchResult {
 
 /// THE ONLY PERMITTED DELETION SINK IN MACLIMPAR (Red Line #2).
 /// - User files: Unloads user LaunchAgent plists (`launchctl bootout`), clears rogue user-level `chflags uchg/uappnd` self-protection flags, then `FileManager.default.trashItem`.
-/// - System root files: Single-shot AppleScript admin prompt (`bootout` + `chflags -R nouchg,noschg` + move into `~/.Trash/MacLimpar-System-<ts>/` + `chown -h uid:gid`).
+/// - System root files: Executes silently via `EphemeralRootSessionManager` when active (0 prompts!), or via a single temp-script AppleScript admin prompt.
+/// - Preserves MacLimpar's own `org.maclimpar.tombstone.*` Anti-Resurrection locks during cart checkouts.
 /// - Hard blocks `/System`, `/usr`, `/bin`, `/sbin`, `/Library/Apple`, and `com.apple.*`.
 public final class SafeTrashEngine {
     public static let shared = SafeTrashEngine()
@@ -79,8 +80,16 @@ public final class SafeTrashEngine {
             let origGID = statOK ? st.st_gid : getgid()
             let origMode = statOK ? UInt16(st.st_mode & 0o7777) : 0o644
 
-            // System-immutable flag (`schg`) requires root escalation
-            if statOK && (st.st_flags & sysImmutableMask) != 0 {
+            // Never destroy MacLimpar's own active Anti-Resurrection tombstone lock during a cart checkout!
+            if statOK && path.hasSuffix(".plist") && st.st_size < 2048 && (st.st_flags & (userImmutableMask | sysImmutableMask)) != 0 {
+                if let content = try? String(contentsOfFile: path, encoding: .utf8),
+                   content.contains("org.maclimpar.tombstone.") {
+                    continue
+                }
+            }
+
+            // System-immutable flag (`schg`) or non-current-user ownership requires root escalation
+            if statOK && ((st.st_flags & sysImmutableMask) != 0 || st.st_uid != currentUID) {
                 privilegedQueue.append(item)
                 continue
             }
@@ -101,7 +110,6 @@ public final class SafeTrashEngine {
                 continue
             }
 
-            // If trashing a user LaunchAgent plist, unload it first so the live daemon/agent stops right away!
             if path.contains("/Library/LaunchAgents/") && path.hasSuffix(".plist") {
                 _ = SafeSubprocessRunner.run(
                     executable: "/bin/launchctl",
@@ -130,7 +138,6 @@ public final class SafeTrashEngine {
                     moduleRaw: item.module.rawValue
                 ))
             } catch {
-                // Escalate nested immutable subfiles or permission failures into the single-shot admin batch
                 privilegedQueue.append(item)
             }
         }
@@ -153,7 +160,6 @@ public final class SafeTrashEngine {
         let recoveryFolder = "\(NSHomeDirectory())/.Trash/MacLimpar-System-\(stamp)"
 
         var scriptLines: [String] = [
-            "set -e",
             "mkdir -p \(shellQuote(recoveryFolder))",
             "chown -h \(uid):\(gid) \(shellQuote(recoveryFolder))"
         ]
@@ -174,21 +180,25 @@ public final class SafeTrashEngine {
                 unlockedInBatch += 1
             }
 
+            let qPath = shellQuote(path)
             let destPath = "\(recoveryFolder)/\(idx)_\(item.url.lastPathComponent)"
+            let qDest = shellQuote(destPath)
+
+            scriptLines.append("if [ -e \(qPath) ] || [ -L \(qPath) ]; then")
             if path.hasPrefix("/Library/LaunchDaemons/") && path.hasSuffix(".plist") {
-                scriptLines.append("launchctl bootout system \(shellQuote(path)) >/dev/null 2>&1 || true")
-            } else if path.hasPrefix("/Library/LaunchAgents/") && path.hasSuffix(".plist") {
-                scriptLines.append("launchctl bootout gui/\(uid) \(shellQuote(path)) >/dev/null 2>&1 || true")
+                scriptLines.append("  launchctl bootout system \(qPath) >/dev/null 2>&1 || true")
+            } else if path.contains("/Library/LaunchAgents/") && path.hasSuffix(".plist") {
+                scriptLines.append("  launchctl bootout gui/\(uid) \(qPath) >/dev/null 2>&1 || true")
             }
-            // Strip rogue self-protection BSD flags (`uchg`, `schg`, `uappnd`, `sappnd`) cleanly before moving to Trash
-            scriptLines.append("chflags -R nouchg,noschg,nouappnd,nosappnd \(shellQuote(path)) >/dev/null 2>&1 || true")
-            scriptLines.append("mv -f \(shellQuote(path)) \(shellQuote(destPath))")
-            scriptLines.append("chown -hR \(uid):\(gid) \(shellQuote(destPath))")
+            scriptLines.append("  chflags -R nouchg,noschg,nouappnd,nosappnd \(qPath) >/dev/null 2>&1 || true")
+            scriptLines.append("  mv -f \(qPath) \(qDest)")
+            scriptLines.append("  chown -hR \(uid):\(gid) \(qDest) >/dev/null 2>&1 || true")
+            scriptLines.append("fi")
             plannedAudits.append((item, destPath, oUID, oGID, oMode))
         }
 
-        let joinedCommand = scriptLines.joined(separator: " && ")
-        let ok = await Self.runAdminShellCommandOnce(joinedCommand)
+        let fullScript = scriptLines.joined(separator: "\n")
+        let ok = await Self.runAdminShellCommandOnce(fullScript)
         if !ok {
             let errs = items.map { ($0.url.path, "Administrator authorization cancelled or failed") }
             return TrashBatchResult(movedCount: 0, freedBytes: 0, unlockedImmutableCount: 0, failures: errs)
@@ -214,7 +224,7 @@ public final class SafeTrashEngine {
         return TrashBatchResult(movedCount: moved, freedBytes: freed, unlockedImmutableCount: unlockedInBatch, failures: [])
     }
 
-    /// Put back a trashed item from the audit history (restores root ownership via single-shot prompt if needed).
+    /// Put back a trashed item from the audit history (uses Ephemeral Root Session if active, else single prompt).
     public func restoreFromTrash(_ record: TrashAuditRecord) async -> Bool {
         guard FileManager.default.fileExists(atPath: record.trashedPath) else { return false }
         let parentDir = URL(fileURLWithPath: record.originalPath).deletingLastPathComponent().path
@@ -225,7 +235,7 @@ public final class SafeTrashEngine {
                 "mv -f \(shellQuote(record.trashedPath)) \(shellQuote(record.originalPath))",
                 "chown -h \(record.originalUID):\(record.originalGID) \(shellQuote(record.originalPath))",
                 "chmod \(String(record.originalMode, radix: 8)) \(shellQuote(record.originalPath))"
-            ].joined(separator: " && ")
+            ].joined(separator: "\n")
             let ok = await Self.runAdminShellCommandOnce(cmd)
             if ok { await DatabaseActor.shared.removeTrashAudit(id: record.id) }
             return ok
@@ -241,17 +251,15 @@ public final class SafeTrashEngine {
         }
     }
 
-    /// Single-shot on-demand macOS administrator prompt (0 background helper daemons).
+    /// Central privileged execution gateway:
+    /// 1. If the user toggled ON Ephemeral Root Session in Settings/Top-Bar, runs silently with 0 password prompts!
+    /// 2. Otherwise writes a temp `/bin/bash` script file and prompts once (100% immune to multiline/quote AppleScript bugs!).
     public static func runAdminShellCommandOnce(_ shellCommand: String) async -> Bool {
-        await MainActor.run {
-            let escaped = shellCommand
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-            let appleScriptSource = "do shell script \"\(escaped)\" with administrator privileges"
-            var errorDict: NSDictionary?
-            let script = NSAppleScript(source: appleScriptSource)
-            _ = script?.executeAndReturnError(&errorDict)
-            return errorDict == nil
+        if let sessionOutcome = await EphemeralRootSessionManager.shared.executePrivilegedScript(shellCommand) {
+            return sessionOutcome
+        }
+        return await MainActor.run {
+            EphemeralRootSessionManager.runSingleShotAdminScriptFile(shellCommand)
         }
     }
 

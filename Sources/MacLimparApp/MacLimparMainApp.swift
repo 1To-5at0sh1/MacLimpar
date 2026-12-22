@@ -40,7 +40,17 @@ public final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         let keepAliveInMenuBar = AppPreferencesStore.shared.keepResidentInMenuBar || DocSnapshotService.shared.isMonitoringEnabled
+        if keepAliveInMenuBar {
+            // Even if hiding to menu bar on window close, immediately surrender ephemeral root privileges when main window closes!
+            Task { @MainActor in
+                EphemeralRootSessionManager.shared.surrenderRootSession()
+            }
+        }
         return !keepAliveInMenuBar
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        EphemeralRootSessionManager.synchronousSurrenderOnExit()
     }
 
     private func updateMenuBarStatusItem(visible: Bool) {
@@ -111,6 +121,7 @@ public struct MainWorkspaceRootView: View {
     @ObservedObject var taskCenter = BackgroundTaskCenter.shared
     @ObservedObject var startupService = StartupAndBackgroundService.shared
     @ObservedObject var prefs = AppPreferencesStore.shared
+    @ObservedObject var rootSession = EphemeralRootSessionManager.shared
     @ObservedObject var L = LocalizationManager.shared
 
     public init() {}
@@ -169,11 +180,17 @@ public struct MainWorkspaceRootView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(L.tr("设置与权限中心", "設定與權限中心", "Settings & Access"))
                                     .font(.system(size: 13, weight: appState.activeModule == .settings ? .semibold : .regular))
-                                Text(prefs.hasFullDiskAccess
-                                     ? L.tr("🟢 磁盘权限已就绪", "🟢 磁碟權限已就緒", "🟢 Disk Access Ready")
-                                     : L.tr("🟠 建议开启磁盘权限", "🟠 建議開啟磁碟權限", "🟠 Disk Access Needed"))
-                                    .font(.system(size: 10))
-                                    .foregroundColor(prefs.hasFullDiskAccess ? MacLimparTheme.emeraldSafe : MacLimparTheme.amberGold)
+                                Text(rootSession.isElevated
+                                     ? L.tr("⚡ 最高权限生效中", "⚡ 最高權限生效中", "⚡ Root Session ON")
+                                     : (prefs.hasFullDiskAccess
+                                        ? L.tr("🟢 磁盘权限已就绪", "🟢 磁碟權限已就緒", "🟢 Disk Access Ready")
+                                        : L.tr("🟠 建议开启磁盘权限", "🟠 建議開啟磁碟權限", "🟠 Disk Access Needed")))
+                                    .font(.system(size: 10, weight: rootSession.isElevated ? .bold : .regular))
+                                    .foregroundColor(
+                                        rootSession.isElevated
+                                            ? Color(red: 0.88, green: 0.45, blue: 0.06)
+                                            : (prefs.hasFullDiskAccess ? MacLimparTheme.emeraldSafe : MacLimparTheme.amberGold)
+                                    )
                             }
                             Spacer(minLength: 0)
                         }
@@ -208,8 +225,39 @@ public struct MainWorkspaceRootView: View {
 
                 // 2. Center Primary Workspace + Top Sub-Toolbar + Bottom Expandable Shopping Cart Bar
                 VStack(spacing: 0) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Spacer()
+
+                        Button {
+                            Task { await rootSession.toggleRootSession() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if rootSession.isTransitioning {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: rootSession.isElevated ? "bolt.shield.fill" : "key.fill")
+                                }
+                                Text(rootSession.isElevated
+                                     ? L.tr("⚡ 最高权限生效中（点此立即交还）", "⚡ 最高權限生效中（點此立即交還）", "⚡ Root ON (Click to Surrender)")
+                                     : L.tr("单次授权免输密码", "單次授權免輸密碼", "One-Time Root"))
+                                    .font(.caption.weight(rootSession.isElevated ? .bold : .medium))
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(
+                                rootSession.isElevated
+                                    ? Color(red: 0.90, green: 0.48, blue: 0.08)
+                                    : Color.primary.opacity(0.06)
+                            )
+                            .foregroundColor(rootSession.isElevated ? .white : .primary)
+                            .clipShape(Capsule())
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(rootSession.isTransitioning)
+                        .help(L.tr("开启后仅输一次密码，本次运行清理与防复活锁免重复授权；关闭窗口或退出必自动交还",
+                                   "開啟後僅輸一次密碼，本次運行清理與防復活鎖免重複授權；關閉視窗或退出必自動交還",
+                                   "Prompt once for root during this session; auto-surrendered when window closes or app quits"))
+
                         Button {
                             appState.showRightMissionControl.toggle()
                         } label: {

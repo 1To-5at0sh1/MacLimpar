@@ -5,6 +5,128 @@ import MoleBridge
 import DeepUninstaller
 import StartupManager
 
+// MARK: - Unmistakable High-Contrast Physical Sliding Switch for Anti-Resurrection Lock
+public struct AntiResurrectionSlidingSwitch: View {
+    public let isLocked: Bool
+    public let isBusy: Bool
+    public let onToggle: () -> Void
+    @ObservedObject var L = LocalizationManager.shared
+
+    public init(isLocked: Bool, isBusy: Bool = false, onToggle: @escaping () -> Void) {
+        self.isLocked = isLocked
+        self.isBusy = isBusy
+        self.onToggle = onToggle
+    }
+
+    private var activeGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color(red: 0.93, green: 0.52, blue: 0.09),
+                Color(red: 0.80, green: 0.37, blue: 0.04)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    public var body: some View {
+        Button(action: onToggle) {
+            Group {
+                if isBusy {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(L.tr("处理中...", "處理中...", "Working..."))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(MacLimparTheme.amberGold)
+                    }
+                    .frame(width: 112, height: 28)
+                    .background(
+                        Capsule()
+                            .fill(MacLimparTheme.amberGold.opacity(0.14))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(MacLimparTheme.amberGold.opacity(0.55), lineWidth: 1.2)
+                    )
+                } else if isLocked {
+                    // ON STATE: Vibrant Amber-Orange glowing track, white knob snapped RIGHT with shield lock
+                    HStack(spacing: 6) {
+                        Text(L.tr("已锁死", "已鎖死", "LOCKED"))
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundColor(.white)
+                            .padding(.leading, 10)
+
+                        Spacer(minLength: 2)
+
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(Color(red: 0.84, green: 0.40, blue: 0.05))
+                        }
+                        .frame(width: 22, height: 22)
+                        .padding(.trailing, 3)
+                    }
+                    .frame(width: 112, height: 28)
+                    .background(
+                        Capsule()
+                            .fill(activeGradient)
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                    )
+                    .shadow(color: Color(red: 0.90, green: 0.48, blue: 0.08).opacity(0.38), radius: 5, x: 0, y: 2)
+                } else {
+                    // OFF STATE: Recessed neutral gray track, white knob snapped LEFT with open lock
+                    HStack(spacing: 5) {
+                        ZStack {
+                            Circle()
+                                .fill(Color(NSColor.windowBackgroundColor))
+                                .shadow(color: Color.black.opacity(0.14), radius: 1.5, x: 0, y: 1)
+                            Image(systemName: "lock.open")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(width: 22, height: 22)
+                        .padding(.leading, 3)
+
+                        Spacer(minLength: 2)
+
+                        Text(L.tr("防复活:关", "防復活:關", "Lock: OFF"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .padding(.trailing, 9)
+                    }
+                    .frame(width: 112, height: 28)
+                    .background(
+                        Capsule()
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.primary.opacity(0.18), lineWidth: 1)
+                    )
+                }
+            }
+            .contentShape(Rectangle())
+            .animation(.easeInOut(duration: 0.18), value: isLocked)
+        }
+        .buttonStyle(.plain)
+        .disabled(isBusy)
+        .help(isLocked
+              ? L.tr("防复活锁已开启（原文件已移入垃圾桶并写入只读占位锁）；再次点击即可立即解锁",
+                     "防復活鎖已開啟（原檔案已移入垃圾桶並寫入唯讀佔位鎖）；再次點擊即可立即解鎖",
+                     "Anti-Resurrection Lock is ON; click again to unlock and remove tombstone")
+              : L.tr("点击开启防复活锁：将原配置文件移入垃圾桶并写入 chflags uchg 只读占位锁，阻止流氓软件死灰复燃",
+                     "點擊開啟防復活鎖：將原設定檔移入垃圾桶並寫入 chflags uchg 唯讀佔位鎖，阻止流氓軟體死灰復燃",
+                     "Turn ON Anti-Resurrection Lock: moves plist to Trash and places a read-only uchg tombstone"))
+    }
+}
+
 // MARK: - Module 1: System Junk & Dev Cache
 public struct MoleCleanerView: View {
     @ObservedObject var appState = AppState.shared
@@ -105,7 +227,7 @@ public struct MoleCleanerView: View {
     }
 }
 
-// MARK: - Module 2: Deep Uninstaller (Crash-Free Instant Multi-App Cart + Orphans + Locks)
+// MARK: - Module 2: Deep Uninstaller (Crash-Free Instant Multi-App Cart + Orphans + High-Contrast Shield Locks)
 @MainActor
 public final class DeepUninstallerViewModel: ObservableObject {
     public static let shared = DeepUninstallerViewModel()
@@ -152,6 +274,10 @@ public struct DeepUninstallerView: View {
         }
     }
 
+    private var focusedPlistCandidates: [CleanupCandidate] {
+        focusedAppCandidates.filter { $0.url.pathExtension == "plist" }
+    }
+
     private var orphanCandidates: [CleanupCandidate] {
         appState.previewPool.filter { item in
             item.module == .deepUninstaller &&
@@ -162,7 +288,8 @@ public struct DeepUninstallerView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let lockCount = antiResStore.entries.count
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L.tr("增强应用卸载与残留管控", "增強應用解除安裝與殘留管控", "Deep Uninstaller & Leftovers"))
                     .font(.title2.bold())
@@ -170,10 +297,12 @@ public struct DeepUninstallerView: View {
                 Picker("", selection: $vm.subTab) {
                     Text(L.tr("已装软件 (\(vm.apps.count))", "已裝軟體 (\(vm.apps.count))", "Apps (\(vm.apps.count))")).tag(0)
                     Text(L.tr("孤立残留 (\(orphanCandidates.count))", "孤立殘留 (\(orphanCandidates.count))", "Orphans (\(orphanCandidates.count))")).tag(1)
-                    Text(L.tr("防复活锁 (\(antiResStore.entries.count))", "防復活鎖 (\(antiResStore.entries.count))", "Locks (\(antiResStore.entries.count))")).tag(2)
+                    Text(lockCount > 0
+                         ? L.tr("🔒 防复活锁 (\(lockCount))", "🔒 防復活鎖 (\(lockCount))", "🔒 Locks (\(lockCount))")
+                         : L.tr("防复活锁 (0)", "防復活鎖 (0)", "Locks (0)")).tag(2)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 420)
+                .frame(width: 430)
             }
 
             ModuleInlineProgressBanner(module: .deepUninstaller)
@@ -202,6 +331,9 @@ public struct DeepUninstallerView: View {
 
     private var installedAppsColumns: some View {
         let scanningApps = taskCenter.isKeyActive("scan.installed_apps")
+        let plistItems = focusedPlistCandidates
+        let lockedPlistsCount = plistItems.filter { antiResStore.isPathLocked($0.url.path) }.count
+
         return HStack(spacing: 14) {
             BentoCard(padding: 10) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -241,8 +373,64 @@ public struct DeepUninstallerView: View {
 
             BentoCard(padding: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L.tr("关联文件明细", "關聯檔案明細", "Associated Files"))
-                        .font(.subheadline.bold())
+                    HStack(spacing: 8) {
+                        Text(L.tr("关联文件明细", "關聯檔案明細", "Associated Files"))
+                            .font(.subheadline.bold())
+
+                        if !plistItems.isEmpty {
+                            if lockedPlistsCount > 0 {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "lock.shield.fill")
+                                    Text(L.tr("已锁死 \(lockedPlistsCount)/\(plistItems.count)",
+                                              "已鎖死 \(lockedPlistsCount)/\(plistItems.count)",
+                                              "Locked \(lockedPlistsCount)/\(plistItems.count)"))
+                                }
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Color(red: 0.90, green: 0.48, blue: 0.08))
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                            }
+
+                            Spacer()
+
+                            let allLocked = (lockedPlistsCount == plistItems.count)
+                            Button {
+                                Task {
+                                    if allLocked {
+                                        for pItem in plistItems {
+                                            if let entry = antiResStore.entry(forPath: pItem.url.path) {
+                                                _ = await antiResStore.unlockAndRemoveTombstone(entry)
+                                            } else if antiResStore.isPathLocked(pItem.url.path) {
+                                                _ = await antiResStore.toggleLock(path: pItem.url.path, vendorNote: pItem.humanTitle)
+                                            }
+                                        }
+                                        appState.statusBanner = L.tr("已解除当前软件全部防复活锁。", "已解除目前軟體全部防復活鎖。", "Unlocked all .plist tombstones for this app.")
+                                    } else {
+                                        for pItem in plistItems where !antiResStore.isPathLocked(pItem.url.path) {
+                                            let ok = await antiResStore.lockPathAgainstResurrection(path: pItem.url.path, vendorNote: pItem.humanTitle)
+                                            if ok {
+                                                uncheckLockedPathFromCart(pItem.url.path)
+                                            }
+                                        }
+                                        appState.statusBanner = L.tr("🛡️ 已为当前软件全部 .plist 开启防复活锁！", "🛡️ 已為目前軟體全部 .plist 開啟防復活鎖！", "🛡️ Locked all .plist paths against resurrection!")
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    allLocked
+                                        ? L.tr("全部解锁", "全部解鎖", "Unlock All")
+                                        : L.tr("一键全锁 (.plist)", "一鍵全鎖 (.plist)", "Lock All Plists"),
+                                    systemImage: allLocked ? "lock.open.fill" : "lock.shield.fill"
+                                )
+                                .font(.caption)
+                            }
+                            .tint(allLocked ? .secondary : MacLimparTheme.amberGold)
+                        } else {
+                            Spacer()
+                        }
+                    }
 
                     if focusedAppCandidates.isEmpty {
                         VStack(spacing: 8) {
@@ -261,25 +449,134 @@ public struct DeepUninstallerView: View {
                     } else {
                         WheelFriendlyScrollList {
                             ForEach(focusedAppCandidates) { item in
-                                HStack(spacing: 8) {
-                                    HumanCandidateRow(item: item) {
-                                        appState.toggleCandidate(item.id)
-                                    }
-                                    if item.url.pathExtension == "plist" {
-                                        Button(L.tr("防复活锁", "防復活鎖", "Lock")) {
-                                            Task {
-                                                _ = await antiResStore.lockPathAgainstResurrection(path: item.url.path, vendorNote: item.humanTitle)
-                                            }
-                                        }
-                                        .font(.caption2)
-                                    }
-                                }
+                                uninstallerCandidateRow(item)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func uncheckLockedPathFromCart(_ path: String) {
+        for idx in appState.previewPool.indices where appState.previewPool[idx].url.path == path {
+            appState.previewPool[idx].isSelected = false
+        }
+    }
+
+    @ViewBuilder
+    private func uninstallerCandidateRow(_ item: CleanupCandidate) -> some View {
+        let isPlist = (item.url.pathExtension.lowercased() == "plist")
+        let path = item.url.path
+        let isLocked = isPlist && antiResStore.isPathLocked(path)
+        let isBusy = isPlist && antiResStore.isPathBusy(path)
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                if isLocked {
+                    // Replace cart checkmark with high-contrast shield icon while locked so cart checkout never touches the lock
+                    Image(systemName: "lock.shield.fill")
+                        .font(.title3)
+                        .foregroundColor(Color(red: 0.88, green: 0.45, blue: 0.06))
+                        .padding(.leading, 10)
+                        .padding(.vertical, 4)
+                        .help(L.tr("此路径已写入防复活只读占位锁（原文件已移入垃圾桶）", "此路徑已寫入防復活唯讀佔位鎖（原檔案已移入垃圾桶）", "Protected by read-only tombstone lock"))
+
+                    RealFileIconView(path: path, hostAppPath: item.hostAppPath, size: 28)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(item.humanTitle)
+                                .font(.system(size: 13, weight: .bold))
+                                .lineLimit(1)
+                            Text(L.tr("🛡️ 防复活已生效", "🛡️ 防復活已生效", "🛡️ Tombstone Active"))
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color(red: 0.90, green: 0.48, blue: 0.08))
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                        Text(path)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer()
+                } else {
+                    HumanCandidateRow(item: item) {
+                        appState.toggleCandidate(item.id)
+                    }
+                }
+
+                if isPlist {
+                    AntiResurrectionSlidingSwitch(isLocked: isLocked, isBusy: isBusy) {
+                        let note = item.hostAppName.map { "\($0) — \(item.url.lastPathComponent)" } ?? item.humanTitle
+                        Task {
+                            let outcome = await antiResStore.toggleLock(path: path, vendorNote: note)
+                            if outcome.succeeded {
+                                if outcome.isNowLocked {
+                                    uncheckLockedPathFromCart(path)
+                                    appState.statusBanner = L.tr(
+                                        "🛡️ 已开启防复活锁：\(item.url.lastPathComponent)（原文件已移入垃圾桶，再点开关可解除）",
+                                        "🛡️ 已開啟防復活鎖：\(item.url.lastPathComponent)（原檔案已移入垃圾桶，再點開關可解除）",
+                                        "🛡️ Anti-Resurrection Lock ON for \(item.url.lastPathComponent)"
+                                    )
+                                } else {
+                                    appState.statusBanner = L.tr(
+                                        "🔓 已解除防复活锁：\(item.url.lastPathComponent)",
+                                        "🔓 已解除防復活鎖：\(item.url.lastPathComponent)",
+                                        "🔓 Anti-Resurrection Lock OFF for \(item.url.lastPathComponent)"
+                                    )
+                                }
+                            } else {
+                                appState.statusBanner = L.tr(
+                                    "⚠️ 未完成管理员授权，防复活锁状态未变更（可点右上角【单次授权免输密码】免重复弹窗）",
+                                    "⚠️ 未完成管理員授權，防復活鎖狀態未變更（可點右上角【單次授權免輸密碼】免重複彈窗）",
+                                    "⚠️ Authorization cancelled or failed (use One-Time Root at top-right to avoid repeated prompts)"
+                                )
+                            }
+                        }
+                    }
+                    .padding(.trailing, isLocked ? 10 : 4)
+                }
+            }
+            .padding(.vertical, isLocked ? 8 : 0)
+
+            if isLocked {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 11))
+                    Text(L.tr(
+                        "原配置文件已移入垃圾桶，并已在原路径写入只读防复活锁；重装该软件前再点右侧【已锁死】开关即可解锁。",
+                        "原設定檔已移入垃圾桶，並已在原路徑寫入唯讀防復活鎖；重裝該軟體前再點右側【已鎖死】開關即可解鎖。",
+                        "Original plist moved to Trash & read-only tombstone placed; click LOCKED switch on the right anytime to unlock."
+                    ))
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    Spacer()
+                }
+                .foregroundColor(Color(red: 0.76, green: 0.36, blue: 0.04))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color(red: 0.92, green: 0.50, blue: 0.08).opacity(0.14))
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isLocked ? Color(red: 0.92, green: 0.50, blue: 0.08).opacity(0.09) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(
+                    isLocked ? Color(red: 0.90, green: 0.48, blue: 0.08).opacity(0.80) : Color.clear,
+                    lineWidth: isLocked ? 1.6 : 0
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .animation(.easeInOut(duration: 0.18), value: isLocked)
     }
 
     private func installedAppRow(_ app: InstalledAppBundle) -> some View {
@@ -298,10 +595,8 @@ public struct DeepUninstallerView: View {
                 let willCheck = (checkState == .none)
                 vm.selectedAppID = app.id
                 vm.selectedAppPath = app.appURL.path
-                // 1. Instant 0ms UI checkmark & cart update!
                 appState.setInstalledAppCheckedImmediately(app, checked: willCheck)
 
-                // 2. Discover & append associated caches/plists asynchronously without blocking or dropping clicks
                 if willCheck {
                     let allSnapshot = vm.apps
                     let targetPath = app.appURL.path
@@ -398,7 +693,7 @@ public struct DeepUninstallerView: View {
 
             WheelFriendlyScrollList {
                 ForEach(orphanCandidates) { item in
-                    HumanCandidateRow(item: item) { appState.toggleCandidate(item.id) }
+                    uninstallerCandidateRow(item)
                 }
             }
         }
@@ -406,24 +701,86 @@ public struct DeepUninstallerView: View {
 
     private var tombstoneLocksView: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L.tr("重装对应正版软件前，请先在此点【解锁清理】", "重裝對應正版軟體前，請先在此點【解鎖清理】", "Click Unlock before reinstalling that vendor's software"))
-                .font(.caption).foregroundColor(MacLimparTheme.amberGold)
+            HStack {
+                Image(systemName: "lock.shield.fill")
+                    .foregroundColor(Color(red: 0.88, green: 0.45, blue: 0.06))
+                Text(L.tr("重装对应正版软件前，点击右侧橙色【已锁死】开关即可一键解锁恢复正常安装",
+                          "重裝對應正版軟體前，點擊右側橙色【已鎖死】開關即可一鍵解鎖恢復正常安裝",
+                          "Before reinstalling an app, click its orange LOCKED switch on the right to unlock"))
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(Color(red: 0.80, green: 0.38, blue: 0.05))
+                Spacer()
+            }
 
-            WheelFriendlyScrollList {
-                ForEach(antiResStore.entries) { entry in
-                    HStack {
-                        Image(systemName: "lock.shield.fill").foregroundColor(MacLimparTheme.amberGold)
-                        VStack(alignment: .leading) {
-                            Text(entry.vendorNote).font(.subheadline.bold())
-                            Text(entry.targetPath).font(.caption.monospaced()).foregroundColor(.secondary)
-                        }
-                        Spacer()
-                        Button(L.tr("解锁清理", "解鎖清理", "Unlock")) {
-                            Task { _ = await antiResStore.unlockAndRemoveTombstone(entry) }
-                        }
+            if antiResStore.entries.isEmpty {
+                BentoCard(padding: 26) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "lock.open.desktopcomputer")
+                            .font(.system(size: 32))
+                            .foregroundColor(.secondary)
+                        Text(L.tr("当前未开启任何防复活锁", "目前未開啟任何防復活鎖", "No Active Anti-Resurrection Locks"))
+                            .font(.subheadline.bold())
+                        Text(L.tr("在“已装软件”或“孤立残留”列表中拨动 .plist 右侧的【防复活】开关，即可在此集中管理。",
+                                  "在「已裝軟體」或「孤立殘留」列表中撥動 .plist 右側的【防復活】開關，即可在此集中管理。",
+                                  "Toggle the Anti-Resurrection switch next to any .plist item to manage active locks here."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
+                    .frame(maxWidth: .infinity)
+                }
+                Spacer()
+            } else {
+                WheelFriendlyScrollList {
+                    ForEach(antiResStore.entries) { entry in
+                        HStack(spacing: 12) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.title2)
+                                .foregroundColor(Color(red: 0.88, green: 0.45, blue: 0.06))
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(entry.vendorNote)
+                                        .font(.subheadline.bold())
+                                    Text(L.tr("🛡️ 只读锁生效中", "🛡️ 唯讀鎖生效中", "🛡️ Read-Only Locked"))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color(red: 0.90, green: 0.48, blue: 0.08))
+                                        .foregroundColor(.white)
+                                        .clipShape(Capsule())
+                                }
+                                Text(entry.targetPath)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            AntiResurrectionSlidingSwitch(
+                                isLocked: true,
+                                isBusy: antiResStore.isPathBusy(entry.targetPath)
+                            ) {
+                                Task {
+                                    let ok = await antiResStore.unlockAndRemoveTombstone(entry)
+                                    if ok {
+                                        appState.statusBanner = L.tr(
+                                            "🔓 已解除防复活锁：\(entry.vendorNote)",
+                                            "🔓 已解除防復活鎖：\(entry.vendorNote)",
+                                            "🔓 Unlocked \(entry.vendorNote)"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color(red: 0.92, green: 0.50, blue: 0.08).opacity(0.09))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(Color(red: 0.90, green: 0.48, blue: 0.08).opacity(0.75), lineWidth: 1.5)
+                        )
+                    }
                 }
             }
         }

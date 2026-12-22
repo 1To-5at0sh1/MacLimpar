@@ -687,8 +687,95 @@ public struct MissionControlRightPanel: View {
 }
 
 // MARK: - 3. Dedicated Settings, Permissions, Residence & Dual-OTA Center
+public struct RootSessionSlidingSwitch: View {
+    public let isElevated: Bool
+    public let isBusy: Bool
+    public let onToggle: () -> Void
+    @ObservedObject var L = LocalizationManager.shared
+
+    public init(isElevated: Bool, isBusy: Bool, onToggle: @escaping () -> Void) {
+        self.isElevated = isElevated
+        self.isBusy = isBusy
+        self.onToggle = onToggle
+    }
+
+    public var body: some View {
+        Button(action: onToggle) {
+            Group {
+                if isBusy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(L.tr("授权握手中...", "授權握手中...", "Authorizing..."))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(MacLimparTheme.amberGold)
+                    }
+                    .frame(width: 138, height: 32)
+                    .background(Capsule().fill(MacLimparTheme.amberGold.opacity(0.14)))
+                    .overlay(Capsule().stroke(MacLimparTheme.amberGold.opacity(0.55), lineWidth: 1.2))
+                } else if isElevated {
+                    HStack(spacing: 6) {
+                        Text(L.tr("⚡ 最高权限:开", "⚡ 最高權限:開", "⚡ ROOT: ON"))
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundColor(.white)
+                            .padding(.leading, 11)
+                        Spacer(minLength: 2)
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
+                            Image(systemName: "bolt.shield.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(Color(red: 0.84, green: 0.40, blue: 0.05))
+                        }
+                        .frame(width: 24, height: 24)
+                        .padding(.trailing, 4)
+                    }
+                    .frame(width: 138, height: 32)
+                    .background(
+                        Capsule().fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.93, green: 0.52, blue: 0.09), Color(red: 0.78, green: 0.35, blue: 0.04)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    )
+                    .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                    .shadow(color: Color(red: 0.90, green: 0.48, blue: 0.08).opacity(0.38), radius: 5, x: 0, y: 2)
+                } else {
+                    HStack(spacing: 6) {
+                        ZStack {
+                            Circle()
+                                .fill(Color(NSColor.windowBackgroundColor))
+                                .shadow(color: Color.black.opacity(0.14), radius: 1.5, x: 0, y: 1)
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(width: 24, height: 24)
+                        .padding(.leading, 4)
+                        Spacer(minLength: 2)
+                        Text(L.tr("最高权限:关", "最高權限:關", "Root: OFF"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .padding(.trailing, 11)
+                    }
+                    .frame(width: 138, height: 32)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.18), lineWidth: 1))
+                }
+            }
+            .contentShape(Rectangle())
+            .animation(.easeInOut(duration: 0.18), value: isElevated)
+        }
+        .buttonStyle(.plain)
+        .disabled(isBusy)
+    }
+}
+
 public struct SettingsCenterView: View {
     @ObservedObject var prefs = AppPreferencesStore.shared
+    @ObservedObject var rootSession = EphemeralRootSessionManager.shared
     @ObservedObject var moleManager = MoleEngineManager.shared
     @ObservedObject var snapshotService = DocSnapshotService.shared
     @ObservedObject var L = LocalizationManager.shared
@@ -762,6 +849,68 @@ public struct SettingsCenterView: View {
                         }
                     }
                 }
+
+                // Card 1B: One-Click Ephemeral In-Session Root Mode (Auto-Surrendered on Every App Exit!)
+                BentoCard(padding: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 14) {
+                            Image(systemName: rootSession.isElevated ? "bolt.shield.fill" : "key.radiowaves.forward.fill")
+                                .font(.title2)
+                                .foregroundColor(rootSession.isElevated ? Color(red: 0.90, green: 0.48, blue: 0.08) : MacLimparTheme.azulejoBlue)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(L.tr("本次运行最高权限通道（免重复输密码 · 退出强制交还）",
+                                              "本次運行最高權限通道（免重複輸密碼 · 退出強制交還）",
+                                              "In-Session Root Mode (One-Time Password · Auto-Surrendered on Quit)"))
+                                        .font(.headline)
+
+                                    Text(L.tr("退出必归还", "退出必歸還", "Ephemeral Only"))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(
+                                            (rootSession.isElevated ? Color(red: 0.90, green: 0.48, blue: 0.08) : MacLimparTheme.emeraldSafe)
+                                                .opacity(0.15)
+                                        )
+                                        .foregroundColor(rootSession.isElevated ? Color(red: 0.84, green: 0.40, blue: 0.05) : MacLimparTheme.emeraldSafe)
+                                        .clipShape(Capsule())
+                                }
+
+                                Text(rootSession.isElevated
+                                     ? L.tr("⚡ 当前状态：最高权限生效中（本次已免密执行 \(rootSession.executedCommandsCount) 次系统级操作）！再次点击右侧开关可立即交还；关闭或退出 MacLimpar 时也会 100% 自动销毁并交还权限。",
+                                            "⚡ 目前狀態：最高權限生效中（本次已免密執行 \(rootSession.executedCommandsCount) 次系統級操作）！再次點擊右側開關可立即交還；關閉或退出 MacLimpar 時也會 100% 自動銷毀並交還權限。",
+                                            "⚡ Active (\(rootSession.executedCommandsCount) privileged actions run without prompts). Click switch to surrender anytime; 100% auto-surrendered when MacLimpar exits.")
+                                     : L.tr("🔒 当前状态：未开启（标准用户权限）。开启时仅需输入一次密码，本次运行期间清理系统残留、开关防复活锁、休眠系统级守护进程均不再反复弹窗；绝不写入常驻后台服务，退出程序必自动交还。",
+                                            "🔒 目前狀態：未開啟（標準使用者權限）。開啟時僅需輸入一次密碼，本次運行期間清理系統殘留、開關防復活鎖、休眠系統級守護行程均不再反覆彈窗；絕不寫入常駐背景服務，退出程式必自動交還。",
+                                            "🔒 Off (Standard user mode). Turn ON once to run system cleanups, tombstone locks, and daemon freezes without repeated prompts; strictly auto-surrendered when quitting."))
+                                    .font(.caption)
+                                    .foregroundColor(rootSession.isElevated ? Color(red: 0.78, green: 0.36, blue: 0.04) : .secondary)
+
+                                if let msg = rootSession.statusMessage {
+                                    Text(msg)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundColor(rootSession.isElevated ? Color(red: 0.82, green: 0.38, blue: 0.04) : .secondary)
+                                }
+                            }
+
+                            Spacer()
+
+                            RootSessionSlidingSwitch(
+                                isElevated: rootSession.isElevated,
+                                isBusy: rootSession.isTransitioning
+                            ) {
+                                Task { await rootSession.toggleRootSession() }
+                            }
+                        }
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(
+                            rootSession.isElevated ? Color(red: 0.90, green: 0.48, blue: 0.08).opacity(0.78) : Color.clear,
+                            lineWidth: rootSession.isElevated ? 1.6 : 0
+                        )
+                )
 
                 // Card 2: Language, Window-Close Policy & Official Launch at Login
                 BentoCard(padding: 16) {
