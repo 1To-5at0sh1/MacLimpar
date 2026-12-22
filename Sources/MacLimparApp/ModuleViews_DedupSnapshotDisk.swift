@@ -50,14 +50,8 @@ public struct DedupAndSimHashView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L.tr("精确去重与近似文档/相似照片聚簇", "精確去重與近似文件/相似照片聚簇", "Exact Deduplication & Near-Duplicate Grouping"))
-                        .font(.title2.bold())
-                    Text(L.tr("所有重复项、近似草稿与连拍照片统一通过左侧打勾汇入底部待清理购物车；APFS 共享块单独分栏且默认不勾选。",
-                              "所有重複項、近似草稿與連拍照片統一透過左側打勾匯入底部待清理購物車；APFS 共享區塊單獨分欄且預設不勾選。",
-                              "Check any duplicate, revised draft, or burst photo on the left to stage it in your Cleanup Cart below."))
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                Text(L.tr("精确去重与近似资料", "精確去重與近似資料", "Deduplication & Similar Files"))
+                    .font(.title2.bold())
                 Spacer()
                 Button(L.tr("添加目录", "新增目錄", "Add Folder")) {
                     let panel = NSOpenPanel()
@@ -324,14 +318,8 @@ public struct DocSnapshotView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L.tr("文档本地版本快照与红绿差异对比（可选副驾）", "文件本機版本快照與紅綠差異對比（可選副駕）", "Local Document Version Snapshots & Text Diff (Opt-In)"))
-                        .font(.title2.bold())
-                    Text(L.tr("默认关闭。开启后仅通过 FSEvents 监听你指定的文件夹（.docx/.pptx/.xlsx/.md/.txt），单文件 ≤50MB，总配额 ≤2GB。",
-                              "預設關閉。開啟後僅透過 FSEvents 監聽你指定的資料夾（.docx/.pptx/.xlsx/.md/.txt），單檔 ≤50MB，總配額 ≤2GB。",
-                              "OFF by default. When ON, watches only your chosen folders (<=50MB/file, <=2GB LZFSE quota)."))
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                Text(L.tr("定点文档版本快照与差异对比", "定點文件版本快照與差異對比", "Document Version Snapshots & Diff"))
+                    .font(.title2.bold())
                 Spacer()
                 Toggle(L.tr("启用监听", "啟用監聽", "Watch Folders"), isOn: $service.isMonitoringEnabled)
                     .toggleStyle(.switch)
@@ -459,16 +447,8 @@ public struct DiskAndClamAVView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L.tr("真实物理空间洞察、安装包、ClamAV 按需扫描与还原账本",
-                              "真實物理空間洞察、安裝檔、ClamAV 按需掃描與還原帳本",
-                              "Physical Disk Analyzer, Installers, Optional ClamAV & Undo History"))
-                        .font(.title2.bold())
-                    Text(L.tr("基于 totalFileAllocatedSizeKey 计算真实物理占用；勾选任意大文件或安装包都会汇入底部待清理购物车。",
-                              "基於 totalFileAllocatedSizeKey 計算真實物理佔用；勾選任意大檔案或安裝檔都會匯入底部待清理購物車。",
-                              "True physical disk blocks; check any large file or old installer to stage it in your Cleanup Cart."))
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                Text(L.tr("空间洞察、安装包与还原账本", "空間洞察、安裝檔與還原帳本", "Disk Analyzer, Installers & Undo"))
+                    .font(.title2.bold())
                 Spacer()
                 Button {
                     taskCenter.enqueue(

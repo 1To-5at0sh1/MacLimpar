@@ -4,6 +4,7 @@ import Combine
 import MacLimparCore
 import StartupManager
 import DocSnapshot
+import DiskAndSecurity
 
 public final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
@@ -269,6 +270,10 @@ public struct MainWorkspaceRootView: View {
                 TrashCartDrawerModal()
             }
 
+            if let summary = appState.lastTrashSummaryModal {
+                TrashCompletionSummaryModal(summary: summary)
+            }
+
             if prefs.showFDAGuideModal {
                 FullDiskAccessWizardModal()
             }
@@ -449,26 +454,24 @@ public struct PreviewTrashFooterBar: View {
                                 .font(.caption)
                                 .foregroundColor(MacLimparTheme.azulejoBlue)
                                 .lineLimit(1)
-                        } else if !breakdown.isEmpty {
+                        } else {
                             HStack(spacing: 6) {
-                                ForEach(breakdown, id: \.module) { entry in
-                                    Text("\(entry.module.cartCategoryTitle(L)) \(entry.count)")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                        .background(Color.primary.opacity(0.06))
-                                        .foregroundColor(.secondary)
-                                        .clipShape(Capsule())
+                                Text(contextualPageCartHint)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+
+                                if !breakdown.isEmpty {
+                                    ForEach(breakdown.prefix(3), id: \.module) { entry in
+                                        Text("\(entry.module.cartCategoryTitle(L)) \(entry.count)")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .padding(.horizontal, 6).padding(.vertical, 1)
+                                            .background(Color.primary.opacity(0.06))
+                                            .foregroundColor(.secondary)
+                                            .clipShape(Capsule())
+                                    }
                                 }
                             }
-                        } else {
-                            Text(L.tr(
-                                "在任意功能页打勾文件或软件即自动加入此购物车；点击此处可随时展开核对明细，所有清理只进系统废纸篓。",
-                                "在任意功能頁打勾檔案或軟體即自動加入此購物車；點擊此處可隨時展開核對明細，所有清理只進系統垃圾桶。",
-                                "Check items across any tab to collect them here; click this bar anytime to inspect your cart before moving to Trash."
-                            ))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
                         }
                     }
                 }
@@ -501,6 +504,43 @@ public struct PreviewTrashFooterBar: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    private var contextualPageCartHint: String {
+        switch appState.activeModule {
+        case .smartCheckup:
+            return L.tr("💡 本页提示：点击此购物车栏可查看已选清单，结算仅移入废纸篓。",
+                        "💡 本頁提示：點擊此購物車欄可查看已選清單，結算僅移入垃圾桶。",
+                        "💡 Tip: Click this bar anytime to inspect checked items before moving to Trash.")
+        case .moleCleaner:
+            return L.tr("💡 本页提示：勾选缓存仅清理临时文件，不会丢失个人文稿与账号密码。",
+                        "💡 本頁提示：勾選快取僅清理暫存檔，不會遺失個人文稿與帳號密碼。",
+                        "💡 Tip: Checked caches never delete personal documents or saved passwords.")
+        case .deepUninstaller:
+            return L.tr("💡 本页提示：左侧打勾可多选多款软件一并卸载；点软件名可在右侧增减关联数据。",
+                        "💡 本頁提示：左側打勾可多選多款軟體一併移除；點軟體名可在右側增減關聯資料。",
+                        "💡 Tip: Check multiple apps on the left to uninstall together; click a name to tweak files.")
+        case .startupAndBg:
+            return L.tr("💡 本页提示：打勾结算＝将自启配置文件移入垃圾桶真删除；若软件偶尔还要用，请点右侧【停止并休眠】。",
+                        "💡 本頁提示：打勾結算＝將自啟設定檔移入垃圾桶真刪除；若軟體偶爾還要用，請點右側【停止並休眠】。",
+                        "💡 Tip: Checking removes the startup .plist to Trash; use 'Stop & Freeze' if you still need the app.")
+        case .dedupAndSimilar:
+            return L.tr("💡 本页提示：每组请至少保留一份不打勾，勾选的多余副本将在结算时移入垃圾桶。",
+                        "💡 本頁提示：每組請至少保留一份不打勾，勾選的多餘副本將在結算時移入垃圾桶。",
+                        "💡 Tip: Leave at least one file unchecked per group; checked duplicates move to Trash.")
+        case .docSnapshots:
+            return L.tr("💡 本页提示：此处用于本地文稿历史段落对比；其他页已勾选项目仍保存在购物车内。",
+                        "💡 本頁提示：此處用於本機文稿歷史段落對比；其他頁已勾選項目仍保存在購物車內。",
+                        "💡 Tip: Compare local document revisions here; your Cleanup Cart stays intact.")
+        case .diskAnalyzer, .clamAVScanner:
+            return L.tr("💡 本页提示：勾选闲置 .dmg/.pkg 安装包或大文件加入购物车，移入垃圾桶后可随时还原。",
+                        "💡 本頁提示：勾選閒置 .dmg/.pkg 安裝檔或大檔案加入購物車，移入垃圾桶後可隨時還原。",
+                        "💡 Tip: Check old .dmg/.pkg installers or large files to move safely to Trash.")
+        case .settings:
+            return L.tr("💡 本页提示：各功能页勾选的项目均汇总在此购物车，点击可展开核对。",
+                        "💡 本頁提示：各功能頁勾選的項目均彙總在此購物車，點擊可展開核對。",
+                        "💡 Tip: All checked items across tabs stay collected in this Cleanup Cart.")
+        }
     }
 }
 
@@ -770,5 +810,125 @@ public struct TrashCartDrawerModal: View {
         .padding(.vertical, 5)
         .padding(.horizontal, 10)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.03)))
+    }
+}
+
+
+// MARK: - Post-Cleanup Trash Completion Summary Popup
+public struct TrashCompletionSummaryModal: View {
+    public let summary: TrashCompletionSummary
+    @ObservedObject var appState = AppState.shared
+    @ObservedObject var L = LocalizationManager.shared
+
+    public init(summary: TrashCompletionSummary) {
+        self.summary = summary
+    }
+
+    public var body: some View {
+        let sizeStr = ByteCountFormatter.string(fromByteCount: summary.freedBytes, countStyle: .file)
+
+        return ZStack {
+            Color.black.opacity(0.42)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    appState.lastTrashSummaryModal = nil
+                }
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(MacLimparTheme.emeraldSafe.opacity(0.16))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 24))
+                            .foregroundColor(MacLimparTheme.emeraldSafe)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.tr(
+                            "清理完成：已将 \(summary.movedCount) 项（约 \(sizeStr)）移入废纸篓",
+                            "清理完成：已將 \(summary.movedCount) 項（約 \(sizeStr)）移入垃圾桶",
+                            "Moved \(summary.movedCount) Items (\(sizeStr)) to macOS Trash"
+                        ))
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+
+                        if summary.skippedCount > 0 {
+                            Text(L.tr("（另有 \(summary.skippedCount) 项因系统保护或取消授权已跳过）",
+                                      "（另有 \(summary.skippedCount) 項因系統保護或取消授權已跳過）",
+                                      "(\(summary.skippedCount) protected or cancelled items skipped)"))
+                                .font(.caption2)
+                                .foregroundColor(MacLimparTheme.amberGold)
+                        }
+                    }
+                    Spacer()
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "arrow.uturn.backward.circle.fill")
+                            .foregroundColor(MacLimparTheme.azulejoBlue)
+                        Text(L.tr(
+                            "后悔想找回：本次清理的文件目前全部在系统【废纸篓】中，也可在【还原账本】一键放回原处。",
+                            "後悔想找回：本次清理的檔案目前全部在系統【垃圾桶】中，也可在【還原帳本】一鍵放回原處。",
+                            "Need something back? Everything sits safely in macOS Trash and can also be restored 1-click via Undo Ledger."
+                        ))
+                        .font(.caption)
+                    }
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "trash.circle.fill")
+                            .foregroundColor(MacLimparTheme.amberGold)
+                        Text(L.tr(
+                            "彻底腾出空间：确认软件运行正常后，请打开系统【废纸篓】手动点击“清倒”，即可真正释放磁盘容量。",
+                            "徹底騰出空間：確認軟體運作正常後，請打開系統【垃圾桶】手動點擊「清空」，即可真正釋放磁碟容量。",
+                            "Free disk space permanently: Once satisfied, empty your macOS Trash manually in Finder."
+                        ))
+                        .font(.caption)
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(NSColor.controlBackgroundColor).opacity(0.85)))
+
+                HStack(spacing: 10) {
+                    Button {
+                        appState.openSystemTrashInFinder()
+                    } label: {
+                        Label(L.tr("打开废纸篓", "打開垃圾桶", "Open Trash"), systemImage: "trash")
+                    }
+
+                    Button {
+                        appState.lastTrashSummaryModal = nil
+                        DiskAndClamAVViewModel.shared.tab = 5
+                        appState.selectModule(.diskAnalyzer)
+                    } label: {
+                        Label(L.tr("还原账本", "還原帳本", "Undo Ledger"), systemImage: "clock.arrow.circlepath")
+                    }
+
+                    Spacer()
+
+                    Button {
+                        appState.lastTrashSummaryModal = nil
+                    } label: {
+                        Text(L.tr("我知道了", "我知道了", "OK"))
+                            .font(.system(size: 13, weight: .bold))
+                            .padding(.horizontal, 14)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(MacLimparTheme.emeraldSafe)
+                }
+            }
+            .padding(22)
+            .frame(width: 530)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(NSColor.windowBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(MacLimparTheme.emeraldSafe.opacity(0.28), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.32), radius: 22, x: 0, y: 10)
+        }
     }
 }

@@ -260,7 +260,7 @@ public final class SystemTelemetryService: ObservableObject {
 @MainActor
 public final class AppPreferencesStore: ObservableObject {
     public static let shared = AppPreferencesStore()
-    public static let currentVersion = "1.4.1"
+    public static let currentVersion = "1.5.0"
 
     @Published public private(set) var hasFullDiskAccess: Bool = false
     @Published public private(set) var fdaProbeDetail: FullDiskAccessProbeDetail = FullDiskAccessProbeDetail(
@@ -440,7 +440,7 @@ public final class AppPreferencesStore: ObservableObject {
 
         do {
             var req = URLRequest(url: apiURL, timeoutInterval: 15)
-            req.setValue("MacLimpar-OTA/1.4.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("MacLimpar-OTA/1.5.0", forHTTPHeaderField: "User-Agent")
             let (data, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 404 {

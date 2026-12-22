@@ -22,7 +22,7 @@ public struct TrashBatchResult {
 }
 
 /// THE ONLY PERMITTED DELETION SINK IN MACLIMPAR (Red Line #2).
-/// - User files: Clears rogue user-level `chflags uchg/uappnd` self-protection flags first, then `FileManager.default.trashItem`.
+/// - User files: Unloads user LaunchAgent plists (`launchctl bootout`), clears rogue user-level `chflags uchg/uappnd` self-protection flags, then `FileManager.default.trashItem`.
 /// - System root files: Single-shot AppleScript admin prompt (`bootout` + `chflags -R nouchg,noschg` + move into `~/.Trash/MacLimpar-System-<ts>/` + `chown -h uid:gid`).
 /// - Hard blocks `/System`, `/usr`, `/bin`, `/sbin`, `/Library/Apple`, and `com.apple.*`.
 public final class SafeTrashEngine {
@@ -61,6 +61,7 @@ public final class SafeTrashEngine {
         var failures: [(String, String)] = []
         var privilegedQueue: [CleanupCandidate] = []
 
+        let currentUID = getuid()
         let userImmutableMask = UInt32(UF_IMMUTABLE | UF_APPEND)
         let sysImmutableMask  = UInt32(SF_IMMUTABLE | SF_APPEND)
 
@@ -74,7 +75,7 @@ public final class SafeTrashEngine {
 
             var st = stat()
             let statOK = lstat(path, &st) == 0
-            let origUID = statOK ? st.st_uid : getuid()
+            let origUID = statOK ? st.st_uid : currentUID
             let origGID = statOK ? st.st_gid : getgid()
             let origMode = statOK ? UInt16(st.st_mode & 0o7777) : 0o644
 
@@ -98,6 +99,15 @@ public final class SafeTrashEngine {
             if item.requiresAdmin || !FileManager.default.isDeletableFile(atPath: path) {
                 privilegedQueue.append(item)
                 continue
+            }
+
+            // If trashing a user LaunchAgent plist, unload it first so the live daemon/agent stops right away!
+            if path.contains("/Library/LaunchAgents/") && path.hasSuffix(".plist") {
+                _ = SafeSubprocessRunner.run(
+                    executable: "/bin/launchctl",
+                    arguments: ["bootout", "gui/\(currentUID)", path],
+                    timeoutSeconds: 2.5
+                )
             }
 
             do {

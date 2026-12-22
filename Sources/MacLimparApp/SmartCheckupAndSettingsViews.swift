@@ -105,12 +105,12 @@ public struct SmartCheckupView: View {
                             }
 
                             Text(hasAnyPersistedBaseline
-                                 ? L.tr("已自动从本地 SQLite 恢复上次扫描清单与勾选状态。随时点击右侧【重新体检并对比增减】，即可高亮近期新增垃圾与空间变化。",
-                                        "已自動從本機 SQLite 恢復上次掃描清單與勾選狀態。隨時點擊右側【重新體檢並對比增減】，即可高亮近期新增垃圾與空間變化。",
-                                        "Automatically restored your last scan results from local SQLite. Click Re-Scan & Diff anytime to highlight newly added junk and size changes.")
-                                 : L.tr("不确定从哪一步开始？点击右侧一键体检，后台将并行排查缓存垃圾、卸载残留、越权自启保活项与闲置安装包。所有结果仅进入预览清单，绝不自动直删文件。",
-                                        "不確定從哪一步開始？點擊右側一鍵體檢，背景將並行排查快取垃圾、解除安裝殘留、越權自啟保活項與閒置安裝檔。所有結果僅進入預覽清單，絕不自動直刪檔案。",
-                                        "Not sure where to start? Run a 1-click checkup to scan caches, orphaned leftovers, override/startup daemons, and old installers in background."))
+                                 ? L.tr("已自动载入上次体检记录，点击右侧按钮即可重新扫描并对比空间增减。",
+                                        "已自動載入上次體檢紀錄，點擊右側按鈕即可重新掃描並對比空間增減。",
+                                        "Restored last checkup snapshot; click Re-Scan anytime to compare changes.")
+                                 : L.tr("一键后台排查缓存、卸载残留、自启越权项与闲置安装包（只进购物车预览，绝不自动直删）。",
+                                        "一鍵背景排查快取、解除安裝殘留、自啟越權項與閒置安裝檔（只進購物車預覽，絕不自動直刪）。",
+                                        "1-click background checkup for caches, orphans, startup overrides, and old installers."))
                                 .font(.caption)
                                 .foregroundColor(.white.opacity(0.88))
                                 .lineLimit(2)
@@ -262,24 +262,7 @@ public struct SmartCheckupView: View {
                     checkupHistoryTimelineCard
                 }
 
-                // Quick Beginner Guidance Card
-                BentoCard(padding: 16) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                            .font(.system(size: 28))
-                            .foregroundColor(MacLimparTheme.emeraldSafe)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L.tr("MacLimpar 零误删安全承诺与断点记忆", "MacLimpar 零誤刪安全承諾與斷點記憶", "MacLimpar Zero-Accident Safety & Scan Persistence"))
-                                .font(.subheadline.bold())
-                            Text(L.tr("1. 每次扫描结果与体检历史均自动持久化保存在本地 SQLite，重开软件即刻恢复上次列表并支持与前次对比增减量。\n2. 所有清理只进系统废纸篓（遇到流氓软件自锁 chflags uchg 也会安全解锁后移入废纸篓），随时可一键还原。",
-                                      "1. 每次掃描結果與體檢歷史均自動持久化保存在本機 SQLite，重開軟體即刻恢復上次列表並支援與前次對比增減量。\n2. 所有清理只進系統垃圾桶（遇到流氓軟體自鎖 chflags uchg 也會安全解鎖後移入垃圾桶），隨時可一鍵還原。",
-                                      "1. Scan results & Checkup History persist locally in SQLite so reopening MacLimpar restores your lists immediately with Delta tracking.\n2. Removals go strictly to macOS Trash (auto-unlocking rogue chflags uchg self-locks) with 1-click Undo."))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                }
+
             }
             .padding(20)
         }

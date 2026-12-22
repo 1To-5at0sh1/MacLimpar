@@ -5,13 +5,9 @@ import MacLimparCore
 import DeepUninstaller
 
 public enum ProtectionRiskKind: String, Codable, Hashable {
-    /// Holds System & App Protection Override or high-privilege TCC/SystemExtension AND runs automatically in background
     case overrideWithAutostart = "override_autostart"
-    /// Placed BSD immutable (`chflags uchg/schg`) self-protection flags on its own LaunchDaemon/Agent plist or helper
     case selfLockedLaunchd = "self_locked_launchd"
-    /// Uninstalled app whose privileged TCC grant still lingers as a ghost entry in TCC.db
     case orphanedGhostGrant = "orphaned_ghost_tcc"
-    /// Installed app holding elevated TCC permissions without active stealth autostart/KeepAlive
     case authorizedManualApp = "authorized_manual"
 
     public var severityRank: Int {
@@ -35,6 +31,8 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
     public let grantedServices: [String]
     public let rawServiceKeys: [String]
     public let linkedStartupLabels: [String]
+    public let linkedPlistPaths: [String]
+    public let activeBackgroundPIDs: [Int32]
     public let hasActiveAutostartOrKeepAlive: Bool
     public let lockedImmutablePaths: [String]
     public let humanExplanation: String
@@ -52,6 +50,8 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
         grantedServices: [String],
         rawServiceKeys: [String],
         linkedStartupLabels: [String],
+        linkedPlistPaths: [String] = [],
+        activeBackgroundPIDs: [Int32] = [],
         hasActiveAutostartOrKeepAlive: Bool,
         lockedImmutablePaths: [String],
         humanExplanation: String,
@@ -68,6 +68,8 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
         self.grantedServices = grantedServices
         self.rawServiceKeys = rawServiceKeys
         self.linkedStartupLabels = linkedStartupLabels
+        self.linkedPlistPaths = linkedPlistPaths
+        self.activeBackgroundPIDs = activeBackgroundPIDs
         self.hasActiveAutostartOrKeepAlive = hasActiveAutostartOrKeepAlive
         self.lockedImmutablePaths = lockedImmutablePaths
         self.humanExplanation = humanExplanation
@@ -80,8 +82,19 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
         case .overrideWithAutostart, .selfLockedLaunchd, .orphanedGhostGrant:
             return true
         case .authorizedManualApp:
-            return hasProtectionOverride
+            return hasProtectionOverride || !activeBackgroundPIDs.isEmpty
         }
+    }
+
+    public var trashableConfigPaths: [String] {
+        var combined = Set<String>()
+        for p in linkedPlistPaths where !SafeTrashEngine.shared.isProtectedSystemPath(p) {
+            combined.insert(p)
+        }
+        for p in lockedImmutablePaths where !SafeTrashEngine.shared.isProtectedSystemPath(p) {
+            combined.insert(p)
+        }
+        return Array(combined).sorted()
     }
 
     public func matchesSearch(_ rawQuery: String) -> Bool {
@@ -107,8 +120,7 @@ public struct ProtectionAuditResult {
 }
 
 /// Read-Only Auditor for macOS 27.3 `System & App Protection Override`, High-Privilege TCC Grants,
-/// Active System Extensions, Orphaned Ghost TCC Records, and Rogue `chflags uchg/schg` Self-Protected Launchd items.
-/// Strictly read-only on `TCC.db` (zero SIP violations); pairs with `launchctl` Freeze and `/usr/bin/tccutil reset`.
+/// Active System Extensions, Live Stealth Background Processes, Orphaned Ghost TCC Records, and Rogue `chflags` Self-Locks.
 public enum ProtectionAndTCCAuditor {
     private struct RawTCCGrant {
         let service: String
@@ -120,17 +132,16 @@ public enum ProtectionAndTCCAuditor {
     public static func auditAll(
         installedApps: [InstalledAppBundle],
         startupItems: [StartupServiceItem],
+        backgroundProcesses: [RunningBackgroundProcess],
         userTombstonePaths: Set<String>
     ) -> ProtectionAuditResult {
         let L = LocalizationManager.shared
         let home = NSHomeDirectory()
 
-        // 1. Read System & User TCC.db strictly in Read-Only mode (with `?immutable=1` URI fallback for root-owned WAL DBs)
         let sysTCC = readTCCDatabaseReadOnly(path: "/Library/Application Support/com.apple.TCC/TCC.db", scopeLabel: "System")
         let usrTCC = readTCCDatabaseReadOnly(path: "\(home)/Library/Application Support/com.apple.TCC/TCC.db", scopeLabel: "User")
         let tccReadable = sysTCC.openedOK || usrTCC.openedOK
 
-        // Group elevated TCC services by client identifier
         var clientServices: [String: (isBundleID: Bool, rawServices: Set<String>, labels: [String], hasOverride: Bool)] = [:]
 
         for grant in (sysTCC.grants + usrTCC.grants) {
@@ -148,13 +159,12 @@ public enum ProtectionAndTCCAuditor {
             clientServices[grant.client] = cur
         }
 
-        // 2. Inspect active macOS System Extensions (`systemextensionsctl list`)
+        // System Extensions
         if let sysextOut = SafeSubprocessRunner.run(executable: "/usr/bin/systemextensionsctl", arguments: ["list"], timeoutSeconds: 3.0) {
             for line in sysextOut.components(separatedBy: .newlines) {
                 let lower = line.lowercased()
                 guard lower.contains("activated") && lower.contains("enabled") else { continue }
                 let cols = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
-                // Typical columns: `*`, `<TeamID>`, `<BundleID>`, `(version)`, `DisplayName`, `[activated enabled]`
                 if let bid = cols.first(where: { $0.contains(".") && !$0.hasPrefix("(") && !$0.hasPrefix("com.apple.") }) {
                     if isIgnoredSystemOrSelfClient(bid) { continue }
                     var cur = clientServices[bid] ?? (true, Set<String>(), [], true)
@@ -169,7 +179,7 @@ public enum ProtectionAndTCCAuditor {
             }
         }
 
-        // 3. Detect rogue `chflags uchg / schg` immutable locks on third-party Launchd plists & executables
+        // Rogue `chflags uchg / schg` immutable locks
         var immutableByClient: [String: Set<String>] = [:]
         let immutableMask = UInt32(UF_IMMUTABLE | SF_IMMUTABLE)
         for item in startupItems where item.channel != .userCrontab {
@@ -194,14 +204,12 @@ public enum ProtectionAndTCCAuditor {
             }
         }
 
-        // 4. Build unified correlated ProtectionAuditEntry list
         var results: [ProtectionAuditEntry] = []
 
         for (client, info) in clientServices {
             let lowerClient = client.lowercased()
             let vendorHint = HumanKnowledgeBase.matchVendor(identifierOrPath: client)
 
-            // Match installed .app bundle
             let matchedApp: InstalledAppBundle? = {
                 if info.isBundleID {
                     return installedApps.first {
@@ -213,7 +221,6 @@ public enum ProtectionAndTCCAuditor {
                 }
             }()
 
-            // Match linked Launchd / LoginItem startup items
             let linkedStartups: [StartupServiceItem] = startupItems.filter { st in
                 let stLabel = st.label.lowercased()
                 if stLabel == lowerClient || stLabel.hasPrefix(lowerClient + ".") || lowerClient.hasPrefix(stLabel + ".") {
@@ -234,15 +241,34 @@ public enum ProtectionAndTCCAuditor {
                 return false
             }
 
+            let removablePlistPaths: [String] = linkedStartups
+                .filter { $0.channel != .embeddedLoginItem && $0.channel != .userCrontab && FileManager.default.fileExists(atPath: $0.plistOrSourcePath) }
+                .map { $0.plistOrSourcePath }
+
+            // Match live background processes running right now in RAM!
+            var runningPIDSet = Set<Int32>()
+            for st in linkedStartups {
+                if let pid = st.runningPID, pid > 0 { runningPIDSet.insert(pid) }
+            }
+            for proc in backgroundProcesses {
+                if let app = matchedApp, proc.executablePath.hasPrefix(app.appURL.path + "/") {
+                    runningPIDSet.insert(proc.pid)
+                } else if let v = vendorHint, proc.vendorGroupTitle == v.app {
+                    runningPIDSet.insert(proc.pid)
+                } else if proc.executablePath.lowercased().contains(lowerClient) {
+                    runningPIDSet.insert(proc.pid)
+                }
+            }
+            let livePIDs = Array(runningPIDSet).sorted()
+
             let activeStartups = linkedStartups.filter {
                 !$0.isFrozenByMacLimpar && ($0.runAtLoad || $0.keepAlive || $0.runningPID != nil)
             }
-            let hasActiveBG = !activeStartups.isEmpty
+            let hasActiveBG = !activeStartups.isEmpty || !livePIDs.isEmpty
             let lockedPaths = Array(immutableByClient[client] ?? []).sorted()
 
-            // Check if binary/bundle actually still exists on this Mac
             let existsOnDisk: Bool = {
-                if matchedApp != nil { return true }
+                if matchedApp != nil || !livePIDs.isEmpty { return true }
                 if !info.isBundleID { return FileManager.default.fileExists(atPath: client) }
                 if linkedStartups.contains(where: {
                     if let exe = $0.executablePath, FileManager.default.fileExists(atPath: exe) { return true }
@@ -250,7 +276,6 @@ public enum ProtectionAndTCCAuditor {
                 }) {
                     return true
                 }
-                // Check common non-App-folder system bundles (e.g. /Library/SystemExtensions or ~/Library/Application Support)
                 return false
             }()
 
@@ -277,44 +302,44 @@ public enum ProtectionAndTCCAuditor {
             let explanation: String = {
                 switch risk {
                 case .overrideWithAutostart:
-                    if info.hasOverride {
+                    if !livePIDs.isEmpty {
                         return L.tr(
-                            "检测到 macOS 27.3【系统与应用保护覆写 / 底层接管】特权，且伴有 \(activeStartups.count) 个后台自启/保活守护服务（可能触发顶部菜单栏蓝色接管提示并阻止被清理）。",
-                            "偵測到 macOS 27.3【系統與應用保護覆寫 / 底層接管】特權，且伴有 \(activeStartups.count) 個背景自啟/保活守護服務（可能觸發頂部選單列藍色接管提示並阻止被清理）。",
-                            "Holds System & App Protection Override / deep control privileges alongside \(activeStartups.count) active background autostart/KeepAlive daemon(s)."
+                            "持有高阶系统保护/控制权，且当前有 \(livePIDs.count) 个后台进程正在运行；点右侧【停止并休眠】可立即终止运行并禁止自启。",
+                            "持有高階系統保護/控制權，且目前有 \(livePIDs.count) 個背景行程正在執行；點右側【停止並休眠】可立即終止執行並禁止自啟。",
+                            "Holds elevated privileges with \(livePIDs.count) background process(es) running right now; click Stop & Freeze to halt immediately."
                         )
                     } else {
                         return L.tr(
-                            "同时持有高阶隐私控制权与 \(activeStartups.count) 个开机自启/保活守护进程；若非日常必备工具，建议一键休眠其后台自启或重置权限。",
-                            "同時持有高階隱私控制權與 \(activeStartups.count) 個開機自啟/保活守護行程；若非日常必備工具，建議一鍵休眠其背景自啟或重置權限。",
-                            "Combines elevated TCC control permissions with \(activeStartups.count) active autostart/KeepAlive background service(s)."
+                            "持有高阶系统保护/控制权并配置了开机自启 (\(activeStartups.count) 项)；点【停止并休眠】可切断自启。",
+                            "持有高階系統保護/控制權並配置了開機自啟 (\(activeStartups.count) 項)；點【停止並休眠】可切斷自啟。",
+                            "Combines elevated TCC permissions with \(activeStartups.count) autostart daemon(s); click Stop & Freeze to disable."
                         )
                     }
                 case .selfLockedLaunchd:
                     return L.tr(
-                        "发现第三方软件给自己施加了 BSD 防删自保锁 (chflags uchg/schg)：\(lockedPaths.first ?? "")，导致普通删除报错失败。",
-                        "發現第三方軟體給自己施加了 BSD 防刪自保鎖 (chflags uchg/schg)：\(lockedPaths.first ?? "")，導致一般刪除報錯失敗。",
-                        "Third-party software placed BSD immutable self-protection flags (`chflags uchg/schg`) on \(lockedPaths.first ?? "") to block removal."
+                        "自设 BSD 防删自保锁 (chflags uchg/schg)：\(lockedPaths.first ?? "")",
+                        "自設 BSD 防刪自保鎖 (chflags uchg/schg)：\(lockedPaths.first ?? "")",
+                        "Placed BSD immutable self-lock (`chflags uchg/schg`) on \(lockedPaths.first ?? "")"
                     )
                 case .orphanedGhostGrant:
                     return L.tr(
-                        "幽灵残留权限：主程序已从 Mac 卸载，但系统 TCC 权限库中仍保留其高阶授权记录；建议点击【重置 TCC 权限】彻底销户。",
-                        "幽靈殘留權限：主程式已從 Mac 移除，但系統 TCC 權限庫中仍保留其高階授權紀錄；建議點擊【重置 TCC 權限】徹底銷戶。",
-                        "Orphaned Ghost Grant: Host app is no longer installed, yet its elevated permission grant remains active in macOS TCC.db."
+                        "主程序已卸载，但 TCC 权限库仍残留其授权；点【撤销权限】即可清理。",
+                        "主程式已移除，但 TCC 權限庫仍殘留其授權；點【撤銷權限】即可清理。",
+                        "App is uninstalled, yet its elevated grant lingers in TCC.db; click Revoke to clear."
                     )
                 case .authorizedManualApp:
                     return L.tr(
-                        "已安装应用持有上述系统权限，未发现隐藏后台保活守护（若不再需要该权限可一键重置）。",
-                        "已安裝應用持有上述系統權限，未發現隱藏背景保活守護（若不再需要該權限可一鍵重置）。",
-                        "Installed app holds elevated permissions with zero stealth KeepAlive daemons detected."
+                        "已授权上述权限，当前无后台偷跑进程（不再需要时可点【撤销权限】）。",
+                        "已授權上述權限，目前無背景偷跑行程（不再需要時可點【撤銷權限】）。",
+                        "Authorized app with zero active background processes."
                     )
                 }
             }()
 
             let advice = L.tr(
-                "【休眠自启】立刻掐断其后台进程与蓝色菜单栏接管指示；【重置 TCC】调用苹果官方 tccutil 撤销其特权（零 SIP 风险）。",
-                "【休眠自啟】立刻掐斷其背景行程與藍色選單列接管指示；【重置 TCC】呼叫蘋果官方 tccutil 撤銷其特權（零 SIP 風險）。",
-                "Freeze stops its background daemons & blue Override indicator; Reset TCC invokes official `/usr/bin/tccutil` safely."
+                "【停止并休眠】立即终止后台偷跑进程并禁止开机自启；【撤销权限】调用官方 tccutil 撤销特权；左侧打勾可将自启配置文件移入垃圾桶。",
+                "【停止並休眠】立即終止背景偷跑行程並禁止開機自啟；【撤銷權限】呼叫官方 tccutil 撤銷特權；左側打勾可將自啟設定檔移入垃圾桶。",
+                "Stop & Freeze kills active background PIDs and disables autostart; Revoke resets TCC grants; Checkbox stages startup plists to Trash."
             )
 
             let aliases = ([displayTitle, client] + (vendorHint?.aliases ?? []) + ["override", "tcc", "protection", "越权", "越權", "自保", "幽灵", "幽靈"])
@@ -330,6 +355,8 @@ public enum ProtectionAndTCCAuditor {
                 grantedServices: info.labels,
                 rawServiceKeys: Array(info.rawServices).sorted(),
                 linkedStartupLabels: linkedStartups.map { $0.label },
+                linkedPlistPaths: removablePlistPaths,
+                activeBackgroundPIDs: livePIDs,
                 hasActiveAutostartOrKeepAlive: hasActiveBG,
                 lockedImmutablePaths: lockedPaths,
                 humanExplanation: explanation,
@@ -342,6 +369,9 @@ public enum ProtectionAndTCCAuditor {
             if a.riskKind.severityRank != b.riskKind.severityRank {
                 return a.riskKind.severityRank < b.riskKind.severityRank
             }
+            if (!a.activeBackgroundPIDs.isEmpty) != (!b.activeBackgroundPIDs.isEmpty) {
+                return !a.activeBackgroundPIDs.isEmpty
+            }
             if a.hasProtectionOverride != b.hasProtectionOverride {
                 return a.hasProtectionOverride && !b.hasProtectionOverride
             }
@@ -351,7 +381,6 @@ public enum ProtectionAndTCCAuditor {
         return ProtectionAuditResult(entries: sorted, tccDatabaseReadable: tccReadable)
     }
 
-    // MARK: - Private Read-Only SQLite TCC Reader
     private static func readTCCDatabaseReadOnly(path: String, scopeLabel: String) -> (grants: [RawTCCGrant], openedOK: Bool) {
         let testFD = Darwin.open(path, O_RDONLY)
         guard testFD >= 0 else {
@@ -363,7 +392,6 @@ public enum ProtectionAndTCCAuditor {
         var stmt: OpaquePointer?
         let query = "SELECT service, client, client_type, auth_value FROM access WHERE auth_value IN (2, 3);"
 
-        // Attempt 1: Standard read-only open
         if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
            sqlite3_prepare_v2(handle, query, -1, &stmt, nil) == SQLITE_OK {
             let rows = stepAllGrants(stmt: stmt, scopeLabel: scopeLabel)
@@ -374,7 +402,6 @@ public enum ProtectionAndTCCAuditor {
         if let st = stmt { sqlite3_finalize(st); stmt = nil }
         if let h = handle { sqlite3_close(h); handle = nil }
 
-        // Attempt 2: Immutable URI fallback (bypasses root-owned directory `-shm` creation errors on `/Library/.../TCC.db`)
         let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         let immutableURI = "file://\(encodedPath)?immutable=1"
         if sqlite3_open_v2(immutableURI, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
@@ -414,33 +441,32 @@ public enum ProtectionAndTCCAuditor {
     private static func classifyHighPrivilegeService(_ rawService: String, L: LocalizationManager) -> (humanBadge: String, isProtectionOverride: Bool)? {
         let lower = rawService.lowercased()
 
-        // macOS 27.3 System & App Protection Override / Bypass System Protections / Endpoint Security / SysAdmin
         if lower.contains("override") || lower.contains("protection") || lower.contains("bypass") || lower.contains("devicecontrol") {
-            return (L.tr("🚨 系统与应用保护覆写 (Protection Override)", "🚨 系統與應用保護覆寫 (Protection Override)", "🚨 System & App Protection Override"), true)
+            return (L.tr("🚨 系统与应用保护覆写", "🚨 系統與應用保護覆寫", "🚨 Protection Override"), true)
         }
         if lower.contains("endpointsecurity") {
-            return (L.tr("🚨 终端安全底层拦截 (Endpoint Security)", "🚨 終端安全底層攔截 (Endpoint Security)", "🚨 Endpoint Security Client"), true)
+            return (L.tr("🚨 终端安全底层拦截", "🚨 終端安全底層攔截", "🚨 Endpoint Security"), true)
         }
         if lower.contains("sysadminfiles") {
-            return (L.tr("🚨 系统管理员配置改写 (SysAdmin)", "🚨 系統管理員設定改寫 (SysAdmin)", "🚨 System Admin Files Override"), true)
+            return (L.tr("🚨 系统管理员配置改写", "🚨 系統管理員設定改寫", "🚨 SysAdmin Override"), true)
         }
         if lower.contains("systempolicyappbundles") || lower.contains("systempolicyappdata") {
-            return (L.tr("应用包防删/跨应用改写 (App Management)", "應用套件防刪/跨應用改寫 (App Management)", "App Management (Modify Other Apps)"), false)
+            return (L.tr("应用防删/跨应用改写", "應用防刪/跨應用改寫", "App Management"), false)
         }
         if lower.contains("systempolicyallfiles") {
-            return (L.tr("完全磁盘访问 (Full Disk Access)", "完全磁碟取用 (Full Disk Access)", "Full Disk Access"), false)
+            return (L.tr("完全磁盘访问", "完全磁碟取用", "Full Disk Access"), false)
         }
         if lower.contains("accessibility") {
-            return (L.tr("辅助功能全局操控 (Accessibility)", "輔助使用全域操控 (Accessibility)", "Accessibility UI Control"), false)
+            return (L.tr("辅助功能全局操控", "輔助使用全域操控", "Accessibility"), false)
         }
         if lower.contains("listenevent") || lower.contains("postevent") {
-            return (L.tr("键盘输入监听/注入 (Input Monitoring)", "鍵盤輸入監聽/注入 (Input Monitoring)", "Input / Keystroke Monitoring"), false)
+            return (L.tr("键盘输入监听", "鍵盤輸入監聽", "Input Monitoring"), false)
         }
         if lower.contains("screencapture") {
-            return (L.tr("屏幕录制与画面截取 (Screen Recording)", "螢幕錄製與畫面擷取 (Screen Recording)", "Screen Recording"), false)
+            return (L.tr("屏幕录制截取", "螢幕錄製擷取", "Screen Recording"), false)
         }
         if lower.contains("developertool") {
-            return (L.tr("开发者调试与注入权限 (Developer Tool)", "開發者除錯與注入權限 (Developer Tool)", "Developer Tool Execution"), false)
+            return (L.tr("开发者调试注入", "開發者除錯注入", "Developer Tool"), false)
         }
         return nil
     }

@@ -241,6 +241,7 @@ public final class StartupAndBackgroundService: ObservableObject {
             ProtectionAndTCCAuditor.auditAll(
                 installedApps: installedApps,
                 startupItems: annotatedStartups,
+                backgroundProcesses: discoveredProcs,
                 userTombstonePaths: tombstonePaths
             )
         }) ?? ProtectionAuditResult(entries: [], tccDatabaseReadable: false)
@@ -557,12 +558,29 @@ public final class StartupAndBackgroundService: ObservableObject {
         return adminOK
     }
 
+    /// Immediately halts both linked Launchd services (`bootout + disable`) AND any live background PIDs running right now!
     @MainActor
-    public func freezeLinkedDaemons(for auditEntry: ProtectionAuditEntry) async -> Bool {
+    public func stopAndFreezeAuditEntry(_ auditEntry: ProtectionAuditEntry) async -> Bool {
         let labelSet = Set(auditEntry.linkedStartupLabels)
         let targets = startupItems.filter { labelSet.contains($0.label) }
-        guard !targets.isEmpty else { return false }
-        return await setFrozenState(true, for: targets)
+        var ok = true
+        if !targets.isEmpty {
+            ok = await setFrozenState(true, for: targets)
+        }
+        // Also terminate any remaining live background processes belonging to this software
+        var needAdminPIDs: [Int32] = []
+        for pid in auditEntry.activeBackgroundPIDs where pid > 0 {
+            if kill(pid, SIGTERM) != 0 && errno == EPERM {
+                needAdminPIDs.append(pid)
+            }
+        }
+        if !needAdminPIDs.isEmpty {
+            let pidArgs = needAdminPIDs.map(String.init).joined(separator: " ")
+            _ = await SafeTrashEngine.runAdminShellCommandOnce("kill -TERM \(pidArgs) >/dev/null 2>&1 || true")
+        }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        await refreshAll()
+        return ok
     }
 
     /// Invokes official `/usr/bin/tccutil reset All <bundleID>` to cleanly revoke elevated or orphaned TCC grants.

@@ -4,9 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP_NAME="MacLimpar"
 BUNDLE_ID="org.maclimpar.app"
-VERSION="1.4.1"
-APP_DIR="dist/${APP_NAME}.app"
+VERSION="1.5.0"
 INSTALL_DIR="/Applications/${APP_NAME}.app"
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+STAGE_ROOT="$(mktemp -d)"
+STAGE_APP="${STAGE_ROOT}/${APP_NAME}.app"
+trap 'rm -rf "${STAGE_ROOT}"' EXIT
 
 echo "==> [1/5] Building ${APP_NAME} v${VERSION} (Release, Native Apple Silicon arm64)..."
 swift build -c release --arch arm64
@@ -17,22 +21,21 @@ if [ ! -f "${BIN_PATH}" ]; then
   exit 1
 fi
 
-echo "==> [2/5] Assembling ${APP_DIR} bundle hierarchy..."
-rm -rf "${APP_DIR}"
-mkdir -p "${APP_DIR}/Contents/MacOS"
-mkdir -p "${APP_DIR}/Contents/Resources/MoleSeed"
+echo "==> [2/5] Assembling temporary staging bundle (${STAGE_APP})..."
+mkdir -p "${STAGE_APP}/Contents/MacOS"
+mkdir -p "${STAGE_APP}/Contents/Resources/MoleSeed"
 
-cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
-chmod +x "${APP_DIR}/Contents/MacOS/${APP_NAME}"
+cp "${BIN_PATH}" "${STAGE_APP}/Contents/MacOS/${APP_NAME}"
+chmod +x "${STAGE_APP}/Contents/MacOS/${APP_NAME}"
 
 if [ -d "Resources/MoleSeed" ]; then
-  cp -R Resources/MoleSeed/* "${APP_DIR}/Contents/Resources/MoleSeed/" 2>/dev/null || true
+  cp -R Resources/MoleSeed/. "${STAGE_APP}/Contents/Resources/MoleSeed/" 2>/dev/null || true
 fi
 
 echo "==> [3/5] Compiling Retina AppIcon.icns from Resources/AppIcon.png..."
 if [ -f "Resources/AppIcon.png" ]; then
-  cp "Resources/AppIcon.png" "${APP_DIR}/Contents/Resources/AppIcon.png"
-  ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
+  cp "Resources/AppIcon.png" "${STAGE_APP}/Contents/Resources/AppIcon.png"
+  ICONSET_DIR="${STAGE_ROOT}/AppIcon.iconset"
   mkdir -p "${ICONSET_DIR}"
   sips -z 16 16     "Resources/AppIcon.png" --out "${ICONSET_DIR}/icon_16x16.png"      >/dev/null 2>&1
   sips -z 32 32     "Resources/AppIcon.png" --out "${ICONSET_DIR}/icon_16x16@2x.png"   >/dev/null 2>&1
@@ -44,12 +47,11 @@ if [ -f "Resources/AppIcon.png" ]; then
   sips -z 512 512   "Resources/AppIcon.png" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null 2>&1
   sips -z 512 512   "Resources/AppIcon.png" --out "${ICONSET_DIR}/icon_512x512.png"    >/dev/null 2>&1
   sips -z 1024 1024 "Resources/AppIcon.png" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null 2>&1
-  iconutil -c icns "${ICONSET_DIR}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns" || true
-  rm -rf "$(dirname "${ICONSET_DIR}")"
+  iconutil -c icns "${ICONSET_DIR}" -o "${STAGE_APP}/Contents/Resources/AppIcon.icns" || true
 fi
 
 echo "==> [4/5] Writing Info.plist..."
-cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+cat > "${STAGE_APP}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -71,7 +73,7 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>12</string>
+    <string>13</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSArchitecturePriority</key>
@@ -86,22 +88,38 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> [5/5] Code signing & installing canonical bundle to /Applications/${APP_NAME}.app..."
+echo "==> [5/5] Code signing, removing duplicate .app copies & installing single canonical /Applications/${APP_NAME}.app..."
 DEV_CERT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application|Mac Developer/ {print $2; exit}' || true)"
 if [ -n "${DEV_CERT}" ]; then
   echo "    Using stable Keychain certificate: ${DEV_CERT}"
-  codesign --force --deep --sign "${DEV_CERT}" "${APP_DIR}"
+  codesign --force --deep --sign "${DEV_CERT}" "${STAGE_APP}"
 else
-  codesign --force --deep --identifier "${BUNDLE_ID}" --sign - "${APP_DIR}"
+  codesign --force --deep --identifier "${BUNDLE_ID}" --sign - "${STAGE_APP}"
 fi
-touch "${APP_DIR}"
+
+# Remove duplicate stray .app bundles so Launchpad/Spotlight only ever see /Applications/MacLimpar.app
+for DUP_PATH in "${PWD}/dist/${APP_NAME}.app" "${HOME}/Applications/${APP_NAME}.app" "${HOME}/Downloads/${APP_NAME}.app"; do
+  if [ -e "${DUP_PATH}" ]; then
+    if [ -x "${LSREG}" ]; then
+      "${LSREG}" -u "${DUP_PATH}" >/dev/null 2>&1 || true
+    fi
+    rm -rf "${DUP_PATH}"
+  fi
+done
 
 if [ -w "/Applications" ]; then
   rm -rf "${INSTALL_DIR}"
-  cp -R "${APP_DIR}" "${INSTALL_DIR}"
+  cp -R "${STAGE_APP}" "${INSTALL_DIR}"
   xattr -cr "${INSTALL_DIR}" 2>/dev/null || true
   touch "${INSTALL_DIR}"
-  echo "✅ Installed canonical bundle: ${INSTALL_DIR} (v${VERSION})"
+  if [ -x "${LSREG}" ]; then
+    "${LSREG}" -gc >/dev/null 2>&1 || true
+    "${LSREG}" -f "${INSTALL_DIR}" >/dev/null 2>&1 || true
+  fi
+  echo "✅ Installed single canonical bundle: ${INSTALL_DIR} (v${VERSION})"
 else
-  echo "✅ Built native arm64 bundle: ${APP_DIR} (v${VERSION})"
+  mkdir -p dist
+  rm -rf "dist/${APP_NAME}.app"
+  cp -R "${STAGE_APP}" "dist/${APP_NAME}.app"
+  echo "✅ Built native arm64 bundle: dist/${APP_NAME}.app (v${VERSION})"
 fi

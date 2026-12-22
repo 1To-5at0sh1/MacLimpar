@@ -27,14 +27,15 @@ public struct MoleCleanerView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L.tr("系统垃圾与开发缓存清理", "系統垃圾與開發快取清理", "System Junk & Developer Caches"))
+                HStack(spacing: 10) {
+                    Text(L.tr("系统垃圾与开发缓存", "系統垃圾與開發快取", "System & Developer Caches"))
                         .font(.title2.bold())
-                    Text(L.tr("探测核心：\(moleManager.status.sourceLabel) (\(moleManager.status.version)) · 勾选项目将自动汇入底部待清理购物车",
-                              "探測核心：\(moleManager.status.sourceLabel) (\(moleManager.status.version)) · 勾選項目將自動匯入底部待清理購物車",
-                              "Core: \(moleManager.status.sourceLabel) (\(moleManager.status.version)) · Checked items go into your Cleanup Cart below"))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    Text("\(moleManager.status.sourceLabel) \(moleManager.status.version)")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(MacLimparTheme.azulejoBlue.opacity(0.12))
+                        .foregroundColor(MacLimparTheme.azulejoBlue)
+                        .clipShape(Capsule())
                 }
                 Spacer()
 
@@ -50,7 +51,7 @@ public struct MoleCleanerView: View {
                             await AppState.shared.commitModuleScanResults(found, for: .moleCleaner)
                         }
                         let sz = ByteCountFormatter.string(fromByteCount: found.reduce(0) { $0 + $1.physicalBytes }, countStyle: .file)
-                        return L.tr("检出 \(found.count) 项缓存，共 \(sz)", "檢出 \(found.count) 項快取，共 \(sz)", "Found \(found.count) caches (\(sz))")
+                        return L.tr("检出 \(found.count) 项 (\(sz))", "檢出 \(found.count) 項 (\(sz))", "Found \(found.count) (\(sz))")
                     }
                 } label: {
                     Label(isScanning ? L.tr("扫描中...", "掃描中...", "Scanning...") : L.tr("扫描缓存", "掃描快取", "Scan"), systemImage: "magnifyingglass")
@@ -66,17 +67,14 @@ public struct MoleCleanerView: View {
 
             if filteredItems.isEmpty {
                 BentoCard(padding: 28) {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 8) {
                         Image(systemName: "sparkles.rectangle.stack.fill")
-                            .font(.system(size: 38))
+                            .font(.system(size: 36))
                             .foregroundColor(MacLimparTheme.azulejoBlue)
                         Text(appState.moduleScanMetas[.moleCleaner] != nil
-                             ? L.tr("当前无匹配的缓存项（上次扫描结果已全部清理干净）", "目前無符合的快取項（上次掃描結果已全部清理乾淨）", "No matching cache items (previous items cleaned)")
-                             : L.tr("点击右上角【扫描缓存】或前往首页【开始体检】", "點擊右上角【掃描快取】或前往首頁【開始體檢】", "Click Scan above or run Smart Checkup from Home"))
+                             ? L.tr("当前无匹配的缓存项", "目前無符合的快取項", "No matching cache items")
+                             : L.tr("点击右上角【扫描缓存】开始排查", "點擊右上角【掃描快取】開始排查", "Click Scan above to start"))
                             .font(.headline)
-                        Text(L.tr("勾选任意项目都会实时加入底部待清理购物车，点击底部栏即可展开查看所有已选明细。", "勾選任意項目都會即時加入底部待清理購物車，點擊底部欄即可展開查看所有已選明細。", "Checked items collect in the Cleanup Cart at the bottom; click the bottom bar anytime to review."))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -107,7 +105,7 @@ public struct MoleCleanerView: View {
     }
 }
 
-// MARK: - Module 2: Deep Uninstaller (Multi-App Checkbox Cart + Orphaned Leftovers + Tombstone Locks)
+// MARK: - Module 2: Deep Uninstaller (Crash-Free Instant Multi-App Cart + Orphans + Locks)
 @MainActor
 public final class DeepUninstallerViewModel: ObservableObject {
     public static let shared = DeepUninstallerViewModel()
@@ -147,7 +145,6 @@ public struct DeepUninstallerView: View {
     private var focusedAppCandidates: [CleanupCandidate] {
         guard let selPath = vm.selectedAppPath else { return [] }
         return appState.previewPool.filter { item in
-            item.module == .deepUninstaller &&
             item.categoryKey != "Orphaned Leftovers" &&
             (item.hostAppPath == selPath || item.url.path == selPath) &&
             (!appState.showSelectedOnly || item.isSelected) &&
@@ -167,15 +164,8 @@ public struct DeepUninstallerView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L.tr("增强应用卸载、孤立残留与防复活管控", "增強應用解除安裝、孤立殘留與防復活管控", "Deep Uninstaller, Orphaned Leftovers & Anti-Resurrection"))
-                        .font(.title2.bold())
-                    Text(L.tr("支持多款软件同时打勾加入底部购物车一并卸载；点击软件名称可在右侧细分勾选其关联配置或缓存。",
-                              "支援多款軟體同時打勾加入底部購物車一併解除安裝；點擊軟體名稱可在右側細分勾選其關聯設定或快取。",
-                              "Check multiple apps on the left to add them to your Cleanup Cart; click an app row to fine-tune its associated files on the right."))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
+                Text(L.tr("增强应用卸载与残留管控", "增強應用解除安裝與殘留管控", "Deep Uninstaller & Leftovers"))
+                    .font(.title2.bold())
                 Spacer()
                 Picker("", selection: $vm.subTab) {
                     Text(L.tr("已装软件 (\(vm.apps.count))", "已裝軟體 (\(vm.apps.count))", "Apps (\(vm.apps.count))")).tag(0)
@@ -187,9 +177,11 @@ public struct DeepUninstallerView: View {
             }
 
             ModuleInlineProgressBanner(module: .deepUninstaller)
-            ModuleScanHistoryBar(module: .deepUninstaller)
+            if vm.subTab == 1 {
+                ModuleScanHistoryBar(module: .deepUninstaller)
+            }
 
-            UniversalSearchHeader(placeholder: L.tr("搜索应用名、Bundle ID、厂商、新增或残留路径...", "搜尋應用名、Bundle ID、廠商、新增或殘留路徑...", "Search app name, Bundle ID, vendor, new, or leftover path..."))
+            UniversalSearchHeader(placeholder: L.tr("搜索应用名、Bundle ID 或残留路径...", "搜尋應用名、Bundle ID 或殘留路徑...", "Search app name, Bundle ID, or path..."))
 
             if vm.subTab == 0 {
                 installedAppsColumns
@@ -221,14 +213,14 @@ public struct DeepUninstallerView: View {
                             taskCenter.enqueue(
                                 key: "scan.installed_apps",
                                 module: .deepUninstaller,
-                                title: L.tr("枚举已安装应用与签名", "列舉已安裝應用與簽章", "Scan Installed Applications"),
-                                initialStep: L.tr("正在扫描 /Applications 与 Spotlight...", "正在掃描 /Applications 與 Spotlight...", "Scanning /Applications & Spotlight...")
+                                title: L.tr("枚举已安装应用", "列舉已安裝應用", "Scan Installed Apps"),
+                                initialStep: L.tr("正在扫描 /Applications...", "正在掃描 /Applications...", "Scanning /Applications...")
                             ) { reporter in
                                 let discovered = await DeepUninstallerService.shared.discoverInstalledApps(reporter: reporter)
                                 if !reporter.isCancelled {
                                     await DeepUninstallerViewModel.shared.persistInstalledApps(discovered)
                                 }
-                                return L.tr("共加载 \(discovered.count) 款应用", "共載入 \(discovered.count) 款應用", "Loaded \(discovered.count) apps")
+                                return L.tr("共 \(discovered.count) 款应用", "共 \(discovered.count) 款應用", "\(discovered.count) apps")
                             }
                         } label: {
                             Label(scanningApps ? L.tr("扫描中", "掃描中", "Busy") : L.tr("刷新列表", "刷新列表", "Refresh"), systemImage: "arrow.clockwise")
@@ -249,9 +241,7 @@ public struct DeepUninstallerView: View {
 
             BentoCard(padding: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L.tr("当前选中软件的关联文件（精确匹配项勾选卸载时默认带上；个人数据与 App Group 默认不勾选）",
-                              "目前選中軟體的關聯檔案（精確匹配項勾選移除時預設帶上；個人資料與 App Group 預設不勾選）",
-                              "Associated Files for Selected App (Exact caches checked when app is checked; Personal Data unchecked)"))
+                    Text(L.tr("关联文件明细", "關聯檔案明細", "Associated Files"))
                         .font(.subheadline.bold())
 
                     if focusedAppCandidates.isEmpty {
@@ -261,8 +251,8 @@ public struct DeepUninstallerView: View {
                                 .font(.system(size: 30))
                                 .foregroundColor(MacLimparTheme.azulejoBlue.opacity(0.75))
                             Text(vm.apps.isEmpty
-                                 ? L.tr("先点左侧【刷新列表】加载已安装应用", "先點左側【刷新列表】載入已安裝應用", "Click Refresh on the left to load installed apps")
-                                 : L.tr("在左侧直接打勾软件加入待清理购物车，或点击软件名称在此查看其关联文件", "在左側直接打勾軟體加入待清理購物車，或點擊軟體名稱在此查看其關聯檔案", "Check apps on the left to add to cart, or click an app row to inspect its files"))
+                                 ? L.tr("先点左侧【刷新列表】加载软件", "先點左側【刷新列表】載入軟體", "Click Refresh on the left")
+                                 : L.tr("在左侧直接打勾要卸载的软件，或点软件名查看关联文件", "在左側直接打勾要移除的軟體，或點軟體名查看關聯檔案", "Check apps on the left, or click an app row to inspect files"))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                             Spacer()
@@ -305,14 +295,32 @@ public struct DeepUninstallerView: View {
 
         return HStack(spacing: 10) {
             Button {
-                toggleWholeAppCartSelection(app, currentState: checkState)
+                let willCheck = (checkState == .none)
+                vm.selectedAppID = app.id
+                vm.selectedAppPath = app.appURL.path
+                // 1. Instant 0ms UI checkmark & cart update!
+                appState.setInstalledAppCheckedImmediately(app, checked: willCheck)
+
+                // 2. Discover & append associated caches/plists asynchronously without blocking or dropping clicks
+                if willCheck {
+                    let allSnapshot = vm.apps
+                    let targetPath = app.appURL.path
+                    Task {
+                        let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allSnapshot)
+                        await MainActor.run {
+                            let stillChecked = AppState.shared.isPathSelectedInCart(targetPath)
+                            AppState.shared.mergeDiscoveredAppPlan(plan, forAppPath: targetPath, autoCheckExactItems: stillChecked)
+                        }
+                    }
+                }
             } label: {
                 Image(systemName: iconSymbol)
                     .font(.title3)
                     .foregroundColor(checkState == .none ? .secondary.opacity(0.6) : MacLimparTheme.azulejoBlue)
+                    .padding(4)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L.tr("打勾即将该软件主程序及精确缓存加入待清理购物车（支持多选）", "打勾即將該軟體主程式及精確快取加入待清理購物車（支援多選）", "Check to stage this app and its exact caches in the Cleanup Cart"))
 
             HStack(spacing: 9) {
                 RealFileIconView(path: app.appURL.path, size: 26)
@@ -325,14 +333,24 @@ public struct DeepUninstallerView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Text(ByteCountFormatter.string(fromByteCount: app.appSizeBytes, countStyle: .file))
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.secondary)
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                inspectAppWithoutForcingCheck(app)
+                vm.selectedAppID = app.id
+                vm.selectedAppPath = app.appURL.path
+                let allSnapshot = vm.apps
+                let targetPath = app.appURL.path
+                Task {
+                    let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allSnapshot)
+                    await MainActor.run {
+                        let currentlyChecked = AppState.shared.isPathSelectedInCart(targetPath)
+                        AppState.shared.mergeDiscoveredAppPlan(plan, forAppPath: targetPath, autoCheckExactItems: currentlyChecked)
+                    }
+                }
             }
         }
         .padding(.vertical, 5)
@@ -343,59 +361,16 @@ public struct DeepUninstallerView: View {
         )
     }
 
-    private func toggleWholeAppCartSelection(_ app: InstalledAppBundle, currentState: AppCartCheckState) {
-        vm.selectedAppID = app.id
-        vm.selectedAppPath = app.appURL.path
-        if currentState != .none {
-            appState.uncheckAppFromCart(appPath: app.appURL.path)
-            return
-        }
-        let allSnapshot = vm.apps
-        taskCenter.enqueue(
-            key: "scan.app_plan.\(app.bundleID)",
-            module: .deepUninstaller,
-            title: L.tr("加入卸载购物车：\(app.name)", "加入移除購物車：\(app.name)", "Add to Cart: \(app.name)"),
-            initialStep: L.tr("正在关联容器、启动项与安装回执...", "正在關聯容器、啟動項與安裝回執...", "Linking containers, plists & receipts...")
-        ) { reporter in
-            reporter.report(0.3, app.bundleID, force: true)
-            let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allSnapshot)
-            await MainActor.run {
-                AppState.shared.stageAppUninstallPlanPreservingCart(plan, autoCheckExactItems: true)
-            }
-            return L.tr("\(app.name)：已勾选加入购物车", "\(app.name)：已勾選加入購物車", "\(app.name): staged in cart")
-        }
-    }
-
-    private func inspectAppWithoutForcingCheck(_ app: InstalledAppBundle) {
-        vm.selectedAppID = app.id
-        vm.selectedAppPath = app.appURL.path
-        let alreadyChecked = (appState.appCartCheckState(appPath: app.appURL.path) != .none)
-        let allSnapshot = vm.apps
-        taskCenter.enqueue(
-            key: "scan.app_plan.\(app.bundleID)",
-            module: .deepUninstaller,
-            title: L.tr("关联分析：\(app.name)", "關聯分析：\(app.name)", "Inspect: \(app.name)"),
-            initialStep: L.tr("正在检索关联容器与配置...", "正在檢索關聯容器與設定...", "Inspecting containers & plists...")
-        ) { reporter in
-            reporter.report(0.3, app.bundleID, force: true)
-            let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allSnapshot)
-            await MainActor.run {
-                AppState.shared.stageAppUninstallPlanPreservingCart(plan, autoCheckExactItems: alreadyChecked)
-            }
-            return L.tr("\(app.name)：关联 \(plan.count) 项文件", "\(app.name)：關聯 \(plan.count) 項檔案", "\(app.name): \(plan.count) items")
-        }
-    }
-
     private var orphansView: some View {
         let busy = taskCenter.isKeyActive("scan.orphans")
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Button(L.tr("全选安全残留", "全選安全殘留", "Check Safe")) {
+                Button(L.tr("全选安全项", "全選安全項", "Check Safe")) {
                     for idx in appState.previewPool.indices where appState.previewPool[idx].module == .deepUninstaller && appState.previewPool[idx].categoryKey == "Orphaned Leftovers" && appState.previewPool[idx].confidence == .safeExact {
                         appState.previewPool[idx].isSelected = true
                     }
                 }
-                Button(L.tr("取消孤立项勾选", "取消孤立項勾選", "Uncheck Tab")) {
+                Button(L.tr("取消本栏勾选", "取消本欄勾選", "Uncheck Tab")) {
                     for idx in appState.previewPool.indices where appState.previewPool[idx].module == .deepUninstaller && appState.previewPool[idx].categoryKey == "Orphaned Leftovers" {
                         appState.previewPool[idx].isSelected = false
                     }
@@ -405,14 +380,14 @@ public struct DeepUninstallerView: View {
                     taskCenter.enqueue(
                         key: "scan.orphans",
                         module: .deepUninstaller,
-                        title: L.tr("扫描无主孤立卸载残留", "掃描無主孤立解除安裝殘留", "Scan Orphaned Leftovers"),
-                        initialStep: L.tr("构建全盘已装应用白名单...", "建構全碟已裝應用白名單...", "Building installed app whitelist...")
+                        title: L.tr("扫描无主孤立残留", "掃描無主孤立殘留", "Scan Orphaned Leftovers"),
+                        initialStep: L.tr("构建已装应用白名单...", "建構已裝應用白名單...", "Building installed app whitelist...")
                     ) { reporter in
                         let orphans = await DeepUninstallerService.shared.scanOrphanedLeftovers(reporter: reporter)
                         if !reporter.isCancelled {
                             await AppState.shared.commitModuleScanResults(orphans, for: .deepUninstaller)
                         }
-                        return L.tr("共检出 \(orphans.count) 项无主孤立残留", "共檢出 \(orphans.count) 項無主孤立殘留", "Found \(orphans.count) orphaned items")
+                        return L.tr("检出 \(orphans.count) 项无主残留", "檢出 \(orphans.count) 項無主殘留", "Found \(orphans.count) orphans")
                     }
                 } label: {
                     Label(busy ? L.tr("扫描中...", "掃描中...", "Scanning...") : L.tr("扫描残留", "掃描殘留", "Scan Orphans"), systemImage: "magnifyingglass")
@@ -431,9 +406,7 @@ public struct DeepUninstallerView: View {
 
     private var tombstoneLocksView: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L.tr("已施加 chflags uchg 防复活占位锁的路径（将来重新安装对应正版软件前，请先在此点【解锁清理】）",
-                      "已施加 chflags uchg 防復活佔位鎖的路徑（將來重新安裝對應正版軟體前，請先在此點【解鎖清理】）",
-                      "Active `chflags uchg` tombstone locks (click Unlock before reinstalling that vendor's software in the future)"))
+            Text(L.tr("重装对应正版软件前，请先在此点【解锁清理】", "重裝對應正版軟體前，請先在此點【解鎖清理】", "Click Unlock before reinstalling that vendor's software"))
                 .font(.caption).foregroundColor(MacLimparTheme.amberGold)
 
             WheelFriendlyScrollList {
@@ -501,22 +474,16 @@ public struct StartupBackgroundView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L.tr("开机自启穿透、后台管理 & 越权自保审计", "開機自啟穿透、背景管理 & 越權自保審計", "Startup Penetration, Background & Protection Override Audit"))
-                        .font(.title2.bold())
-                    Text(L.tr("左侧打勾可将自启配置文件 (.plist) 加入待清理购物车移除；若软件偶尔还要用（如 VPN），请点右侧【休眠】。",
-                              "左側打勾可將自啟設定檔 (.plist) 加入待清理購物車移除；若軟體偶爾還要用（如 VPN），請點右側【休眠】。",
-                              "Check on the left to put a startup plist in the Cleanup Cart; click Freeze on the right if you still use the app occasionally."))
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                Text(L.tr("开机自启、后台进程与越权保护管控", "開機自啟、背景行程與越權保護管控", "Startup, Background & Protection Control"))
+                    .font(.title2.bold())
                 Spacer()
 
                 Picker("", selection: $vm.tab) {
                     Text(L.tr("开机自启 (\(filteredStartups.count))", "開機自啟 (\(filteredStartups.count))", "Startups (\(filteredStartups.count))")).tag(0)
                     Text(L.tr("活跃背景 (\(filteredProcesses.count))", "活躍背景 (\(filteredProcesses.count))", "Processes (\(filteredProcesses.count))")).tag(1)
-                    Text(L.tr("越权审计 (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))",
-                              "越權審計 (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))",
-                              "Override (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))")).tag(2)
+                    Text(L.tr("越权与自保 (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))",
+                              "越權與自保 (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))",
+                              "Protection (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))")).tag(2)
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 450)
@@ -525,16 +492,16 @@ public struct StartupBackgroundView: View {
                     taskCenter.enqueue(
                         key: "scan.startup_bg",
                         module: .startupAndBg,
-                        title: L.tr("穿透扫描自启、后台与越权审计", "穿透掃描自啟、背景與越權審計", "Scan Startups, Processes & Protection Audit"),
-                        initialStep: L.tr("正在扫描三大 Launchd 目录与 TCC 权限库...", "正在掃描三大 Launchd 目錄與 TCC 權限庫...", "Scanning Launchd directories & TCC.db...")
+                        title: L.tr("穿透扫描自启、后台与越权审计", "穿透掃描自啟、背景與越權審計", "Scan Startups, Processes & Protection"),
+                        initialStep: L.tr("正在扫描 Launchd 与 TCC...", "正在掃描 Launchd 與 TCC...", "Scanning Launchd & TCC.db...")
                     ) { reporter in
                         await StartupAndBackgroundService.shared.refreshAll(reporter: reporter)
                         let c = await MainActor.run { StartupAndBackgroundService.shared.startupItems.count }
                         let r = await MainActor.run { StartupAndBackgroundService.shared.actionableProtectionRisksCount }
-                        return L.tr("自启 \(c) 项 · 越权/幽灵关注 \(r) 项", "自啟 \(c) 項 · 越權/幽靈關注 \(r) 項", "\(c) startups · \(r) override/ghost alerts")
+                        return L.tr("自启 \(c) 项 · 关注 \(r) 项", "自啟 \(c) 項 · 關注 \(r) 項", "\(c) startups · \(r) alerts")
                     }
                 } label: {
-                    Label(isJobActive ? L.tr("扫描中...", "掃描中...", "Scanning...") : L.tr("穿透扫描", "穿透掃描", "Scan"), systemImage: "bolt.shield.fill")
+                    Label(isJobActive ? L.tr("扫描中...", "掃描中...", "Scanning...") : L.tr("重新扫描", "重新掃描", "Scan"), systemImage: "bolt.shield.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(isJobActive)
@@ -544,9 +511,9 @@ public struct StartupBackgroundView: View {
             startupHistoryStrip
 
             UniversalSearchHeader(
-                placeholder: L.tr("搜软件名、马甲或权限（试搜 Ivanti / VPN / Override / 越权 / 幽灵 / 新增）...",
-                                  "搜軟體名、馬甲或權限（試搜 Ivanti / VPN / Override / 越權 / 幽靈 / 新增）...",
-                                  "Search app, alias, or permission (try Ivanti / VPN / Override / Ghost / new)..."),
+                placeholder: L.tr("搜软件名、马甲或权限（如 Ivanti / VPN / Override / 越权 / 幽灵）...",
+                                  "搜軟體名、馬甲或權限（如 Ivanti / VPN / Override / 越權 / 幽靈）...",
+                                  "Search app, alias, or permission (Ivanti / VPN / Override / Ghost)..."),
                 showConfidencePills: false
             )
 
@@ -569,9 +536,9 @@ public struct StartupBackgroundView: View {
                     .foregroundColor(MacLimparTheme.azulejoBlue)
                     .font(.caption)
                 Text(L.tr(
-                    "上次扫描：\(lastDate.formatted(date: .abbreviated, time: .shortened))（已载入 \(service.startupItems.count) 项自启与 \(service.protectionAuditEntries.count) 项权限记录）",
-                    "上次掃描：\(lastDate.formatted(date: .abbreviated, time: .shortened))（已載入 \(service.startupItems.count) 項自啟與 \(service.protectionAuditEntries.count) 項權限紀錄）",
-                    "Last scan: \(lastDate.formatted(date: .abbreviated, time: .shortened)) (\(service.startupItems.count) startups & \(service.protectionAuditEntries.count) TCC grants)"
+                    "上次扫描：\(lastDate.formatted(date: .abbreviated, time: .shortened))",
+                    "上次掃描：\(lastDate.formatted(date: .abbreviated, time: .shortened))",
+                    "Last scan: \(lastDate.formatted(date: .abbreviated, time: .shortened))"
                 ))
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -587,13 +554,14 @@ public struct StartupBackgroundView: View {
                             .background(MacLimparTheme.coralAlert.opacity(0.14))
                             .foregroundColor(MacLimparTheme.coralAlert)
                             .clipShape(Capsule())
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer()
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(MacLimparTheme.azulejoBlue.opacity(0.06)))
         }
     }
@@ -606,7 +574,7 @@ public struct StartupBackgroundView: View {
                         Text(group.vendor).font(.headline)
                         Text("(\(group.items.count))").font(.caption).foregroundColor(.secondary)
                         Spacer()
-                        Button(L.tr("整组休眠", "整組休眠", "Freeze All")) {
+                        Button(L.tr("整组停止并休眠", "整組停止並休眠", "Stop & Freeze All")) {
                             Task { _ = await service.setFrozenState(true, for: group.items) }
                         }
                         .font(.caption)
@@ -640,10 +608,10 @@ public struct StartupBackgroundView: View {
                                 .font(.system(size: 13, weight: .semibold))
                             if proc.hasKeepAliveLock {
                                 HoverExplainBadge(
-                                    label: L.tr("KeepAlive 保活锁", "KeepAlive 保活鎖", "KeepAlive Respawn"),
+                                    label: L.tr("KeepAlive 保活锁", "KeepAlive 保活鎖", "KeepAlive"),
                                     color: MacLimparTheme.coralAlert,
-                                    tooltipTitle: L.tr("普通强杀会 1 秒内死灰复燃", "普通強殺會 1 秒內死灰復燃", "Respawns Immediately If Killed"),
-                                    tooltipBody: L.tr("受 launchd (\(proc.linkedLaunchdLabel ?? "")) KeepAlive 保护；点【连根休眠】将通过 launchctl 彻底停止。", "受 launchd (\(proc.linkedLaunchdLabel ?? "")) KeepAlive 保護；點【連根休眠】將透過 launchctl 徹底停止。", "Protected by launchd KeepAlive; Freeze Root unloads its launchd job.")
+                                    tooltipTitle: L.tr("普通强杀会立刻复活", "普通強殺會立刻復活", "Auto-Respawns If Killed"),
+                                    tooltipBody: L.tr("点右侧【停止并休眠】将通过 launchctl 连根卸载停止。", "點右側【停止並休眠】將透過 launchctl 連根卸載停止。", "Stop & Freeze unloads its launchd job so it stays stopped.")
                                 )
                             }
                         }
@@ -656,7 +624,7 @@ public struct StartupBackgroundView: View {
                     Spacer()
                     Text(String(format: "CPU %.1f%% · %.1f MB", proc.cpuPercent, proc.memoryMB))
                         .font(.caption.monospacedDigit())
-                    Button(proc.hasKeepAliveLock ? L.tr("连根休眠", "連根休眠", "Freeze Root") : L.tr("停止进程", "停止行程", "Stop")) {
+                    Button(proc.hasKeepAliveLock ? L.tr("停止并休眠", "停止並休眠", "Stop & Freeze") : L.tr("立即停止", "立即停止", "Stop Now")) {
                         Task { await service.terminateBackgroundProcess(proc) }
                     }
                 }
@@ -670,16 +638,12 @@ public struct StartupBackgroundView: View {
     private var protectionAndTCCAuditTab: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !service.tccDatabaseReadable && !prefs.hasFullDiskAccess {
-                BentoCard(padding: 12) {
+                BentoCard(padding: 10) {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.trianglebadge.exclamationmark.fill")
                             .foregroundColor(MacLimparTheme.amberGold)
-                        Text(L.tr(
-                            "开启【完全磁盘访问权限】后，MacLimpar 即可只读解析 TCC.db 数据库，揪出所有持有 System & App Protection Override 与幽灵残留特权的软件。",
-                            "開啟【完全磁碟取用權限】後，MacLimpar 即可唯讀解析 TCC.db 資料庫，揪出所有持有 System & App Protection Override 與幽靈殘留特權的軟體。",
-                            "Grant Full Disk Access so MacLimpar can audit TCC.db in read-only mode to expose System & App Protection Override & Ghost TCC records."
-                        ))
-                        .font(.caption)
+                        Text(L.tr("开启磁盘权限后即可审计 TCC.db 中的越权保护与幽灵残留记录。", "開啟磁碟權限後即可審計 TCC.db 中的越權保護與幽靈殘留紀錄。", "Enable Disk Access to audit TCC.db override & ghost records."))
+                            .font(.caption)
                         Spacer()
                         Button(L.tr("授权引导", "授權引導", "Setup")) {
                             prefs.presentFDAGuideModal()
@@ -691,25 +655,17 @@ public struct StartupBackgroundView: View {
             }
 
             HStack {
-                Text(L.tr(
-                    "macOS 27.3 越权覆写 (Protection Override)、防删自保锁 (chflags uchg) 与 TCC 幽灵残留权限只读审计",
-                    "macOS 27.3 越權覆寫 (Protection Override)、防刪自保鎖 (chflags uchg) 與 TCC 幽靈殘留權限唯讀審計",
-                    "Read-Only Audit of macOS 27.3 System & App Protection Override, Immutable Self-Locks & Orphaned Ghost TCC Grants"
-                ))
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-                Spacer()
-
                 Toggle(isOn: $vm.showHighRiskOnlyInAudit) {
-                    Text(L.tr("仅看高危/幽灵 (\(service.actionableProtectionRisksCount))",
-                              "僅看高危/幽靈 (\(service.actionableProtectionRisksCount))",
-                              "High-Risk (\(service.actionableProtectionRisksCount))"))
+                    Text(L.tr("仅看后台运行与高危项 (\(service.actionableProtectionRisksCount))",
+                              "僅看背景執行與高危項 (\(service.actionableProtectionRisksCount))",
+                              "Active & High-Risk Only (\(service.actionableProtectionRisksCount))"))
                         .font(.caption.weight(.medium))
                 }
                 .toggleStyle(.button)
 
-                Button(L.tr("隐私设置", "隱私設定", "Privacy")) {
+                Spacer()
+
+                Button(L.tr("系统隐私设置", "系統隱私設定", "Privacy Settings")) {
                     prefs.openPrivacyAndSecuritySettings()
                 }
                 .font(.caption)
@@ -722,8 +678,8 @@ public struct StartupBackgroundView: View {
                             .font(.system(size: 34))
                             .foregroundColor(MacLimparTheme.emeraldSafe)
                         Text(service.lastScannedAt == nil
-                             ? L.tr("点击右上角【穿透扫描】即可审计第三方越权与防删自保项", "點擊右上角【穿透掃描】即可審計第三方越權與防刪自保項", "Click Scan above to audit System & App Protection Override & TCC grants")
-                             : L.tr("当前未检出匹配的越权自启、防删自锁或幽灵残留权限", "目前未檢出符合的越權自啟、防刪自鎖或幽靈殘留權限", "All clear! No matching override/autostart or ghost TCC risks detected"))
+                             ? L.tr("点击右上角【重新扫描】开始审计", "點擊右上角【重新掃描】開始審計", "Click Scan above to start")
+                             : L.tr("未检出匹配的越权自启或幽灵权限", "未檢出符合的越權自啟或幽靈權限", "No matching override or ghost risks"))
                             .font(.subheadline.bold())
                     }
                     .frame(maxWidth: .infinity)
@@ -740,40 +696,51 @@ public struct StartupBackgroundView: View {
     }
 
     private func protectionAuditRow(_ entry: ProtectionAuditEntry) -> some View {
-        let firstLockedPath = entry.lockedImmutablePaths.first
-        let isLockedInCart = firstLockedPath.map { appState.isPathSelectedInCart($0) } ?? false
+        let trashPaths = entry.trashableConfigPaths
+        let canStageToCart = !trashPaths.isEmpty
+        let isAllInCart = canStageToCart && appState.areAllPathsSelectedInCart(trashPaths)
 
         return HStack(spacing: 12) {
-            if let lockPath = firstLockedPath, !SafeTrashEngine.shared.isProtectedSystemPath(lockPath) {
+            if canStageToCart {
                 Button {
-                    let url = URL(fileURLWithPath: lockPath)
-                    appState.togglePathInCart {
-                        CleanupCandidate(
+                    let candidates: [CleanupCandidate] = trashPaths.map { p in
+                        let url = URL(fileURLWithPath: p)
+                        return CleanupCandidate(
                             url: url,
                             physicalBytes: PhysicalFileInspector.physicalAllocatedBytes(for: url).bytes,
-                            requiresAdmin: lockPath.hasPrefix("/Library/"),
+                            requiresAdmin: p.hasPrefix("/Library/"),
                             confidence: .reviewSuggested,
                             isSelected: true,
                             module: .startupAndBg,
-                            categoryKey: "Self-Locked Plist",
+                            categoryKey: "Protection Startup Plist",
                             hostAppName: entry.displayTitle,
                             hostAppPath: entry.hostAppPath,
                             vendorAliases: entry.aliases,
-                            humanTitle: "\(entry.displayTitle) (\(url.lastPathComponent))",
+                            humanTitle: "\(entry.displayTitle) — \(url.lastPathComponent)",
                             humanDescription: entry.humanExplanation,
                             hoverImpactNote: entry.hoverActionAdvice
                         )
                     }
+                    appState.toggleMultiplePathsInCart(candidates)
                 } label: {
-                    Image(systemName: isLockedInCart ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: isAllInCart ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundColor(isLockedInCart ? MacLimparTheme.azulejoBlue : .secondary.opacity(0.6))
+                        .foregroundColor(isAllInCart ? MacLimparTheme.azulejoBlue : .secondary.opacity(0.6))
+                        .padding(4)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(L.tr("打勾将该软件的开机自启配置文件 (.plist) 加入购物车移入废纸篓", "打勾將該軟體的開機自啟設定檔 (.plist) 加入購物車移入垃圾桶", "Check to add this app's startup plist(s) to Cleanup Cart"))
+            } else {
+                Image(systemName: "minus.circle")
+                    .font(.title3)
+                    .foregroundColor(.secondary.opacity(0.22))
+                    .padding(4)
+                    .help(L.tr("该软件无独立 plist 配置文件；请用右侧【停止并休眠】或【撤销权限】管控，或去卸载页移除主程序", "該軟體無獨立 plist 設定檔；請用右側【停止並休眠】或【撤銷權限】管控，或去解除安裝頁移除主程式", "No standalone plist file; use Stop & Freeze or Revoke on the right"))
             }
 
             RealFileIconView(
-                path: entry.hostAppPath ?? firstLockedPath ?? "/System/Library/CoreServices/CoreTypes.bundle",
+                path: entry.hostAppPath ?? trashPaths.first ?? "/System/Library/CoreServices/CoreTypes.bundle",
                 size: 30
             )
 
@@ -782,9 +749,18 @@ public struct StartupBackgroundView: View {
                     Text(entry.displayTitle)
                         .font(.system(size: 13, weight: .bold))
                     protectionRiskBadge(entry)
+                    if !entry.activeBackgroundPIDs.isEmpty {
+                        Text(L.tr("🟢 后台运行中 (\(entry.activeBackgroundPIDs.count))",
+                                  "🟢 背景執行中 (\(entry.activeBackgroundPIDs.count))",
+                                  "🟢 Running (\(entry.activeBackgroundPIDs.count))"))
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(MacLimparTheme.coralAlert.opacity(0.14))
+                            .foregroundColor(MacLimparTheme.coralAlert)
+                            .clipShape(Capsule())
+                    }
                 }
 
-                // Pure static HStack (ZERO nested ScrollView so vertical mouse scroll wheel NEVER dead-zones!)
                 HStack(spacing: 5) {
                     ForEach(Array(entry.grantedServices.prefix(3)), id: \.self) { badgeText in
                         Text(badgeText)
@@ -811,15 +787,7 @@ public struct StartupBackgroundView: View {
                 Text(entry.humanExplanation)
                     .font(.caption)
                     .foregroundColor(.primary.opacity(0.82))
-                    .lineLimit(2)
-
-                Text(entry.linkedStartupLabels.isEmpty
-                     ? entry.clientIdentifier
-                     : "\(entry.clientIdentifier) · Launchd: \(entry.linkedStartupLabels.joined(separator: ", "))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.secondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
             }
 
             Spacer()
@@ -830,22 +798,22 @@ public struct StartupBackgroundView: View {
                         Task {
                             let ok = await service.unlockRogueImmutableLocks(for: entry)
                             appState.statusBanner = ok
-                                ? L.tr("已解除 \(entry.displayTitle) 的防删自保锁。", "已解除 \(entry.displayTitle) 的防刪自保鎖。", "Unlocked immutable flags for \(entry.displayTitle).")
-                                : L.tr("解除防删锁已取消或失败。", "解除防刪鎖已取消或失敗。", "Unlock cancelled or failed.")
+                                ? L.tr("已解除 \(entry.displayTitle) 防删锁。", "已解除 \(entry.displayTitle) 防刪鎖。", "Unlocked \(entry.displayTitle).")
+                                : L.tr("解除已取消。", "解除已取消。", "Cancelled.")
                         }
                     }
-                    .font(.caption)
+                    .controlSize(.small)
                 }
 
-                if entry.hasActiveAutostartOrKeepAlive {
-                    Button(L.tr("休眠自启", "休眠自啟", "Freeze")) {
+                if entry.hasActiveAutostartOrKeepAlive || !entry.activeBackgroundPIDs.isEmpty {
+                    Button(L.tr("停止并休眠", "停止並休眠", "Stop & Freeze")) {
                         Task {
-                            let ok = await service.freezeLinkedDaemons(for: entry)
+                            let ok = await service.stopAndFreezeAuditEntry(entry)
                             if ok {
                                 appState.statusBanner = L.tr(
-                                    "已休眠 \(entry.displayTitle) 的关联后台自启服务。",
-                                    "已休眠 \(entry.displayTitle) 的關聯背景自啟服務。",
-                                    "Froze background daemons for \(entry.displayTitle)."
+                                    "已终止 \(entry.displayTitle) 的后台进程并休眠其开机自启。",
+                                    "已終止 \(entry.displayTitle) 的背景行程並休眠其開機自啟。",
+                                    "Stopped background processes & froze autostart for \(entry.displayTitle)."
                                 )
                             }
                         }
@@ -856,20 +824,20 @@ public struct StartupBackgroundView: View {
                 }
 
                 if entry.isBundleIDClient {
-                    Button(L.tr("重置权限", "重置權限", "Reset TCC")) {
+                    Button(L.tr("撤销权限", "撤銷權限", "Revoke")) {
                         Task {
                             let msg = await service.resetTCCPermissions(for: entry)
                             appState.statusBanner = msg
                         }
                     }
                     .controlSize(.small)
-                    .help(L.tr("调用苹果官方 /usr/bin/tccutil reset All 撤销此软件的特权与残留记录", "呼叫蘋果官方 /usr/bin/tccutil reset All 撤銷此軟體的特權與殘留紀錄", "Runs official `/usr/bin/tccutil reset All`"))
+                    .help(L.tr("调用 tccutil 撤销该软件的保护覆写与隐私授权", "呼叫 tccutil 撤銷該軟體的保護覆寫與隱私授權", "Revoke TCC permissions via tccutil"))
                 }
             }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 10)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isLockedInCart ? MacLimparTheme.azulejoBlue.opacity(0.09) : Color.primary.opacity(0.025)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isAllInCart ? MacLimparTheme.azulejoBlue.opacity(0.09) : Color.primary.opacity(0.025)))
         .onHover { inside in
             if inside {
                 AppState.shared.setHoverExplanation(title: entry.displayTitle, detail: entry.hoverActionAdvice)
@@ -883,31 +851,31 @@ public struct StartupBackgroundView: View {
         case .overrideWithAutostart:
             HoverExplainBadge(
                 label: entry.hasProtectionOverride
-                    ? L.tr("🚨 保护覆写 + 自启保活", "🚨 保護覆寫 + 自啟保活", "🚨 Override + Autostart")
-                    : L.tr("🟠 高阶控制 + 自启保活", "🟠 高階控制 + 自啟保活", "🟠 High-TCC + Autostart"),
+                    ? L.tr("🚨 保护覆写+自启", "🚨 保護覆寫+自啟", "🚨 Override+BG")
+                    : L.tr("🟠 高权限+后台", "🟠 高權限+背景", "🟠 High-TCC+BG"),
                 color: entry.hasProtectionOverride ? MacLimparTheme.coralAlert : MacLimparTheme.amberGold,
-                tooltipTitle: L.tr("高权限叠加后台常驻自启", "高權限疊加背景常駐自啟", "Elevated Privileges + Background Persistence"),
+                tooltipTitle: L.tr("高权限叠加后台运行", "高權限疊加背景執行", "Privileged Background Activity"),
                 tooltipBody: entry.hoverActionAdvice
             )
         case .selfLockedLaunchd:
             HoverExplainBadge(
-                label: L.tr("🔒 流氓防删自保锁 (uchg)", "🔒 流氓防刪自保鎖 (uchg)", "🔒 Self-Locked (uchg)"),
+                label: L.tr("🔒 防删自锁", "🔒 防刪自鎖", "🔒 Self-Locked"),
                 color: MacLimparTheme.coralAlert,
-                tooltipTitle: L.tr("检测到第三方自设不可变锁", "偵測到第三方自設不可變鎖", "Third-Party BSD Immutable Lock"),
+                tooltipTitle: L.tr("第三方自设不可变锁", "第三方自設不可變鎖", "BSD Immutable Lock"),
                 tooltipBody: entry.humanExplanation
             )
         case .orphanedGhostGrant:
             HoverExplainBadge(
-                label: L.tr("👻 幽灵残留权限", "👻 幽靈殘留權限", "👻 Ghost TCC Grant"),
+                label: L.tr("👻 幽灵权限", "👻 幽靈權限", "👻 Ghost TCC"),
                 color: MacLimparTheme.amberGold,
-                tooltipTitle: L.tr("主程序已卸载但权限未注销", "主程式已移除但權限未註銷", "App Removed, Permission Still Active"),
+                tooltipTitle: L.tr("软件已删但权限残留", "軟體已刪但權限殘留", "App Removed, Grant Remains"),
                 tooltipBody: entry.humanExplanation
             )
         case .authorizedManualApp:
             HoverExplainBadge(
-                label: L.tr("🛡️ 已授权 (无后台保活)", "🛡️ 已授權 (無背景保活)", "🛡️ Manual App Only"),
+                label: L.tr("🛡️ 无后台自启", "🛡️ 無背景自啟", "🛡️ Manual Only"),
                 color: MacLimparTheme.emeraldSafe,
-                tooltipTitle: L.tr("正常受控应用", "正常受控應用", "Normal User-Launched App"),
+                tooltipTitle: L.tr("无后台常驻守护", "無背景常駐守護", "No Background Daemons"),
                 tooltipBody: entry.humanExplanation
             )
         }
@@ -937,51 +905,41 @@ public struct StartupBackgroundView: View {
                             vendorAliases: item.aliases,
                             humanTitle: "\(item.vendorGroupTitle) — \(item.label)",
                             humanDescription: item.humanSummary,
-                            hoverImpactNote: L.tr("勾选后将在结算购物车时移入废纸篓；若软件偶尔仍需使用，建议取消勾选并改点右侧【休眠】。", "勾選後將在結算購物車時移入垃圾桶；若軟體偶爾仍需使用，建議取消勾選並改點右側【休眠】。", "Checked plist moves to Trash on checkout; prefer Freeze on the right if you still use the app.")
+                            hoverImpactNote: L.tr("结算时会自动停止服务并将该 .plist 启动配置文件移入垃圾桶。", "結算時會自動停止服務並將該 .plist 啟動設定檔移入垃圾桶。", "Unloads service and moves this .plist file to Trash on checkout.")
                         )
                     }
                 } label: {
                     Image(systemName: isCheckedInCart ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundColor(isCheckedInCart ? MacLimparTheme.azulejoBlue : .secondary.opacity(0.6))
+                        .padding(4)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L.tr("勾选加入待清理购物车（移入废纸篓）", "勾選加入待清理購物車（移入垃圾桶）", "Check to add plist to Cleanup Cart"))
+                .help(L.tr("打勾＝将该启动配置文件加入购物车移入垃圾桶（彻底拔除自启）", "打勾＝將該啟動設定檔加入購物車移入垃圾桶（徹底拔除自啟）", "Check to move this startup .plist to Trash"))
             } else {
                 Image(systemName: "minus.circle")
                     .font(.title3)
-                    .foregroundColor(.secondary.opacity(0.25))
-                    .help(L.tr("内嵌于应用包内或 Crontab，请使用右侧休眠或卸载主程序", "內嵌於應用套件內或 Crontab，請使用右側休眠或移除主程式", "Embedded inside .app bundle; use Freeze or uninstall host app"))
+                    .foregroundColor(.secondary.opacity(0.22))
+                    .padding(4)
             }
 
             RealFileIconView(path: item.executablePath ?? item.plistOrSourcePath, hostAppPath: item.hostAppPath, size: 26)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(item.label).font(.system(size: 13, weight: .semibold))
-                    Text(item.channel.rawValue)
-                        .font(.caption2)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.gray.opacity(0.15)).clipShape(Capsule())
-                    if item.isNewlyAddedSinceLastScan {
-                        HoverExplainBadge(
-                            label: L.tr("🆕 新增", "🆕 新增", "🆕 New"),
-                            color: MacLimparTheme.coralAlert,
-                            tooltipTitle: L.tr("较上次扫描新出现的自启服务", "較上次掃描新出現的自啟服務", "Newly Added Startup Item"),
-                            tooltipBody: L.tr("上次扫描时未出现此启动项。", "上次掃描時未出現此啟動項。", "Appeared since your previous startup scan.")
-                        )
-                    }
                     if let pid = item.runningPID {
                         HoverExplainBadge(
                             label: L.tr("运行中 PID \(pid)", "執行中 PID \(pid)", "Running PID \(pid)"),
                             color: MacLimparTheme.emeraldSafe,
-                            tooltipTitle: L.tr("当前正在后台驻留", "目前正在背景駐留", "Active in Background"),
+                            tooltipTitle: L.tr("正在后台运行", "正在背景執行", "Currently Running"),
                             tooltipBody: item.hoverFreezeExplanation
                         )
                     } else if item.isFrozenByMacLimpar {
                         HoverExplainBadge(
-                            label: L.tr("已休眠", "已休眠", "Frozen"),
+                            label: L.tr("已停止并休眠", "已停止並休眠", "Stopped & Frozen"),
                             color: MacLimparTheme.azulejoBlue,
-                            tooltipTitle: L.tr("已被 MacLimpar 掐断自启", "已被 MacLimpar 掐斷自啟", "Frozen by MacLimpar"),
+                            tooltipTitle: L.tr("已停止运行并禁用自启", "已停止執行並停用自啟", "Stopped & Disabled"),
                             tooltipBody: item.hoverFreezeExplanation
                         )
                     }
@@ -989,16 +947,15 @@ public struct StartupBackgroundView: View {
                         HoverExplainBadge(
                             label: "KeepAlive",
                             color: MacLimparTheme.coralAlert,
-                            tooltipTitle: L.tr("带自动复活保活锁", "帶自動復活保活鎖", "Auto-Respawn Enabled"),
-                            tooltipBody: L.tr("活动监视器强杀会被系统立刻重启，点右侧【休眠】可彻底关闭。", "活動監視器強殺會被系統立刻重啟，點右側【休眠】可徹底關閉。", "Force Quit cannot stop KeepAlive jobs; click Freeze.")
+                            tooltipTitle: L.tr("带自动复活锁", "帶自動復活鎖", "Auto-Respawn"),
+                            tooltipBody: L.tr("点右侧【停止并休眠】即可彻底停掉，不会复活。", "點右側【停止並休眠】即可徹底停掉，不會復活。", "Click Stop & Freeze to halt without respawning.")
                         )
                     }
                 }
-                Text(item.humanSummary).font(.caption).foregroundColor(.primary.opacity(0.78))
                 Text(item.plistOrSourcePath).font(.system(size: 10, design: .monospaced)).foregroundColor(.secondary).lineLimit(1)
             }
             Spacer()
-            Button(item.isFrozenByMacLimpar ? L.tr("唤醒", "喚醒", "Wake") : L.tr("休眠", "休眠", "Freeze")) {
+            Button(item.isFrozenByMacLimpar ? L.tr("唤醒恢复", "喚醒恢復", "Wake") : L.tr("停止并休眠", "停止並休眠", "Stop & Freeze")) {
                 Task { _ = await service.setFrozenState(!item.isFrozenByMacLimpar, for: [item]) }
             }
         }

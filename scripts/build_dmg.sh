@@ -15,11 +15,21 @@ for arg in "$@"; do
   fi
 done
 
-if [ "${SKIP_BUILD}" -eq 0 ] || [ ! -d "dist/${APP_NAME}.app" ]; then
+CANONICAL_APP="/Applications/${APP_NAME}.app"
+
+if [ "${SKIP_BUILD}" -eq 0 ] || [ ! -d "${CANONICAL_APP}" ]; then
   ./scripts/build_app.sh
 fi
 
-APP_BUNDLE="dist/${APP_NAME}.app"
+if [ -d "${CANONICAL_APP}" ]; then
+  APP_BUNDLE="${CANONICAL_APP}"
+else
+  APP_BUNDLE="dist/${APP_NAME}.app"
+fi
+
+mkdir -p dist
+rm -rf "dist/${APP_NAME}.app"
+
 ZIP_OUT="dist/${APP_NAME}-${VERSION}-arm64.zip"
 DMG_OUT="dist/${APP_NAME}-${VERSION}-arm64.dmg"
 SUMS_OUT="dist/SHA256SUMS.txt"
@@ -51,5 +61,5 @@ echo "==> [3/3] Computing SHA-256 checksums (${SUMS_OUT})..."
 )
 
 cat "${SUMS_OUT}"
-echo "✅ Release artifacts ready in dist/:"
+echo "✅ Release artifacts ready in dist/ (zero duplicate .app bundle left in dist/):"
 ls -lh "${DMG_OUT}" "${ZIP_OUT}" "${SUMS_OUT}"

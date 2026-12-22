@@ -57,11 +57,10 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
 **MacLimpar** (*"Limpar"* — Portuguese for *"to clean"*) is a 100% native Apple Silicon (\`arm64\`, zero Rosetta) macOS 14.0+ cleaner, deep uninstaller, stealth \`Launchd\` & \`System & App Protection Override\` auditor, and \`SimHash\` / Apple Vision deduplicator.
 
 ### Highlights in ${TAG}
-- **Zero \`rm -rf\` Trash-Only Safety**: Every removal enters the unified Preview Pool first and moves strictly to macOS Trash (with automatic root \`uid:gid\` return, rogue \`chflags uchg/schg\` self-lock clearing, and 1-click Undo Ledger).
-- **SQLite Scan Persistence & $\Delta$ Diff Tracking**: Instant hydration of previous scan results on launch, Checkup History timeline, and \`🆕 New\` / \`📈 +Size\` re-scan delta badges.
-- **macOS 27.3 \`System & App Protection Override\` & TCC Ghost Auditor**: Read-only \`TCC.db\` + \`systemextensionsctl\` + \`Launchd\` audit with 1-click Freeze (\`launchctl bootout + disable\`), \`tccutil reset\`, and a 3-step live Full Disk Access verifier.
-- **Dual-Layer XNU Memory Pressure HUD & 2-Slot Background Task Queue**: Live Mach telemetry (outer RAM capacity ring + inner rising liquid-wave XNU memory pressure sphere) and tab-independent background scanning.
-- **Zero-Xcode Local Build**: Compiled natively on Apple Silicon using only macOS Command Line Tools (1.5 GB).
+- **Unified Cleanup Shopping Cart & Post-Trash Summary Dialog**: Check items across Caches, Multi-App Uninstaller, Startup \`.plist\` configs, Dedup, and Disk Analyzer into the bottom expandable Cleanup Cart; after checkout to macOS Trash, a summary dialog confirms freed items/size with 1-click **Open Trash** & **Undo Ledger** shortcuts.
+- **Stop & Freeze Live Background Processes + Protection Override Audit**: \`停止並休眠 (Stop & Freeze)\` immediately terminates active stealth background PIDs (\`SIGTERM\` + \`launchctl bootout + disable\`) without deleting software, while checking the left \`[☑]\` checkbox unloads and moves \`.plist\` startup configs to Trash.
+- **Crash-Free Instant Multi-App Uninstaller & Single-Canonical App Bundle**: Zero-latency synchronous app checkbox toggling, crisp minimalist headers with context-aware bottom cart tips, and clean \`/tmp\` staging so macOS never indexes duplicate \`MacLimpar.app\` copies.
+- **SQLite Scan Persistence, $\Delta$ History & Dual-Layer XNU Memory Pressure HUD**: Instant launch hydration, Checkup History with Last Checkup relative timestamp, and live Mach telemetry.
 
 ### First-Launch Gatekeeper Note (Local Unsigned / Ad-Hoc Build)
 After dragging **MacLimpar.app** into \`/Applications\`, if macOS Gatekeeper warns about an unnotarized developer signature, run once in Terminal:
