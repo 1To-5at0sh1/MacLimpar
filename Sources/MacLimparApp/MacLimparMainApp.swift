@@ -901,6 +901,16 @@ public struct TrashCompletionSummaryModal: View {
                         ))
                         .font(.system(size: 16, weight: .bold, design: .rounded))
 
+                        if summary.revokedTCCCount > 0 || summary.flushedPrefsCount > 0 {
+                            Text(L.tr(
+                                "✨ 深度扫尾：已在移除前自动注销 \(summary.revokedTCCCount) 个组件 TCC 权限，并清空 \(summary.flushedPrefsCount) 项系统偏好缓存 (cfprefsd)",
+                                "✨ 深度掃尾：已在移除前自動註銷 \(summary.revokedTCCCount) 個元件 TCC 權限，並清空 \(summary.flushedPrefsCount) 項系統偏好快取 (cfprefsd)",
+                                "✨ Pre-Flight Sweep: Revoked \(summary.revokedTCCCount) TCC component grant(s) & flushed \(summary.flushedPrefsCount) cfprefsd preference domain(s)"
+                            ))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(MacLimparTheme.emeraldSafe)
+                        }
+
                         if summary.skippedCount > 0 {
                             Text(L.tr("另有 \(summary.skippedCount) 项受 macOS SIP、应用管理权限或运行中系统延伸功能保护未移走：\(summary.skippedPaths.prefix(2).joined(separator: " , "))",
                                       "另有 \(summary.skippedCount) 項受 macOS SIP、應用管理權限或執行中系統延伸功能保護未移走：\(summary.skippedPaths.prefix(2).joined(separator: " , "))",

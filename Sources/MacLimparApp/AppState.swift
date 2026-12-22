@@ -12,13 +12,25 @@ public struct TrashCompletionSummary: Equatable {
     public let freedBytes: Int64
     public let skippedCount: Int
     public let unlockedCount: Int
+    public let revokedTCCCount: Int
+    public let flushedPrefsCount: Int
     public let skippedPaths: [String]
 
-    public init(movedCount: Int, freedBytes: Int64, skippedCount: Int, unlockedCount: Int, skippedPaths: [String] = []) {
+    public init(
+        movedCount: Int,
+        freedBytes: Int64,
+        skippedCount: Int,
+        unlockedCount: Int,
+        revokedTCCCount: Int = 0,
+        flushedPrefsCount: Int = 0,
+        skippedPaths: [String] = []
+    ) {
         self.movedCount = movedCount
         self.freedBytes = freedBytes
         self.skippedCount = skippedCount
         self.unlockedCount = unlockedCount
+        self.revokedTCCCount = revokedTCCCount
+        self.flushedPrefsCount = flushedPrefsCount
         self.skippedPaths = skippedPaths
     }
 }
@@ -332,6 +344,135 @@ public final class AppState: ObservableObject {
         NSWorkspace.shared.open(trashURL)
     }
 
+    /// Beginner 1-Click All-In-One Vendor Suite Collector ("一键全套清理"):
+    /// Sweeps matching `.app` bundle(s), all 18 user/system leftover directories, orphaned files, and live/vaulted startup `.plist`s
+    /// into the Cleanup Shopping Cart in one click, and opens the Cart Drawer immediately!
+    public func oneClickGatherFullVendorSuiteToCart(
+        vendorTitle: String,
+        hostAppPaths: [String],
+        identifiers: [String],
+        startupItems: [StartupServiceItem]
+    ) async {
+        guard !isBusy else { return }
+        isBusy = true
+        let L = LocalizationManager.shared
+        statusBanner = L.tr(
+            "正在一键归集「\(vendorTitle)」的主程序、后台服务与全盘残留...",
+            "正在一鍵歸集「\(vendorTitle)」的主程式、背景服務與全盤殘留...",
+            "Gathering full app, background services & leftovers for \(vendorTitle)..."
+        )
+        defer { isBusy = false }
+
+        let allInstalled = await DeepUninstallerService.shared.discoverInstalledApps()
+        let hostSet = Set(hostAppPaths.filter { !$0.isEmpty })
+        let lowerIDs = Set(identifiers.map { $0.lowercased() }.filter { !$0.isEmpty })
+        let reversePrefixes: Set<String> = Set(
+            lowerIDs.compactMap { raw -> String? in
+                let parts = raw.split(separator: ".")
+                guard parts.count >= 3 else { return nil }
+                return parts.prefix(3).joined(separator: ".")
+            }
+        )
+        let vendorCompact = vendorTitle.lowercased().replacingOccurrences(of: " ", with: "")
+
+        let matchedApps = allInstalled.filter { app in
+            if hostSet.contains(app.appURL.path) { return true }
+            let bid = app.bundleID.lowercased()
+            if lowerIDs.contains(bid) { return true }
+            if reversePrefixes.contains(where: { bid.hasPrefix($0) }) { return true }
+            if let known = HumanKnowledgeBase.matchVendor(identifierOrPath: app.bundleID),
+               known.app.lowercased() == vendorTitle.lowercased() {
+                return true
+            }
+            let appNameCompact = app.name.lowercased().replacingOccurrences(of: " ", with: "")
+            if vendorCompact.count >= 4 && appNameCompact.count >= 4 &&
+               (vendorCompact.contains(appNameCompact) || appNameCompact.contains(vendorCompact)) {
+                return true
+            }
+            return false
+        }
+
+        var gathered: [CleanupCandidate] = []
+
+        // 1. Gather full 18-directory uninstall plans for all matching installed .app bundles
+        for app in matchedApps {
+            let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allInstalled)
+            for var cand in plan {
+                if !cand.isAPFSClone {
+                    cand.isSelected = true
+                }
+                gathered.append(cand)
+            }
+        }
+
+        // 2. Include all standalone & vaulted startup `.plist`s belonging to this vendor
+        for st in startupItems where st.hasStandaloneTrashablePlist && FileManager.default.fileExists(atPath: st.plistOrSourcePath) {
+            let url = URL(fileURLWithPath: st.plistOrSourcePath)
+            gathered.append(CleanupCandidate(
+                url: url,
+                physicalBytes: max(512, PhysicalFileInspector.physicalAllocatedBytes(for: url).bytes),
+                requiresAdmin: st.plistOrSourcePath.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: st.plistOrSourcePath),
+                confidence: .safeExact,
+                isSelected: true,
+                module: .startupAndBg,
+                categoryKey: "Startup Plist",
+                hostAppName: vendorTitle,
+                hostAppPath: st.hostAppPath,
+                vendorAliases: st.aliases,
+                humanTitle: "\(vendorTitle) — \(st.label) (.plist)",
+                humanDescription: st.humanSummary,
+                hoverImpactNote: st.hoverFreezeExplanation
+            ))
+        }
+
+        // 3. If main `.app` was already uninstalled earlier, also sweep orphaned leftovers matching this vendor!
+        if matchedApps.isEmpty {
+            let allOrphans = await DeepUninstallerService.shared.scanOrphanedLeftovers()
+            for var orph in allOrphans {
+                let pLower = orph.url.path.lowercased()
+                let hitsPrefix = reversePrefixes.contains { pLower.contains($0) }
+                let hitsID = lowerIDs.contains { $0.count >= 4 && pLower.contains($0) }
+                let hitsVendor = (orph.hostAppName?.lowercased() == vendorTitle.lowercased())
+                if hitsPrefix || hitsID || hitsVendor {
+                    orph.isSelected = true
+                    gathered.append(orph)
+                }
+            }
+        }
+
+        // Merge & check all gathered candidates into previewPool without duplicates
+        var addedOrChecked = 0
+        for item in gathered {
+            let p = item.url.path
+            if SafeTrashEngine.shared.isProtectedSystemPath(p) { continue }
+            if let idx = previewPool.firstIndex(where: { $0.url.path == p }) {
+                if !previewPool[idx].isAPFSClone {
+                    previewPool[idx].isSelected = true
+                    addedOrChecked += 1
+                }
+            } else {
+                previewPool.append(item)
+                addedOrChecked += 1
+            }
+        }
+
+        if addedOrChecked > 0 {
+            cartModuleFilter = nil
+            showTrashCartDrawer = true
+            statusBanner = L.tr(
+                "🎯 已一键归集「\(vendorTitle)」共 \(addedOrChecked) 项组件与残留！确认无误后点右下角【移入垃圾桶】即可一次彻底清干净。",
+                "🎯 已一鍵歸集「\(vendorTitle)」共 \(addedOrChecked) 項元件與殘留！確認無誤後點右下角【移入垃圾桶】即可一次徹底清乾淨。",
+                "🎯 Gathered \(addedOrChecked) component(s) & leftovers for \(vendorTitle) into Cleanup Cart!"
+            )
+        } else {
+            statusBanner = L.tr(
+                "未在磁盘上找到「\(vendorTitle)」可移入垃圾桶的主程序或独立配置文件（若属系统延伸核心，请点【延伸开关 ↗】关闭）。",
+                "未在磁碟上找到「\(vendorTitle)」可移入垃圾桶的主程式或獨立設定檔（若屬系統延伸核心，請點【延伸開關 ↗】關閉）。",
+                "No standalone app or plist files found on disk for \(vendorTitle)."
+            )
+        }
+    }
+
     /// 1-Click Beginner Smart Health Checkup
     public func runOneClickSmartCheckup() {
         let L = LocalizationManager.shared
@@ -457,8 +598,8 @@ public final class AppState: ObservableObject {
         if !trashedSet.isEmpty {
             moduleScanMetas = await DatabaseActor.shared.removeTrashedPathsFromPersistence(trashedSet)
             DeepUninstallerViewModel.shared.apps.removeAll { trashedSet.contains($0.appURL.path) }
-            if toTrash.contains(where: { $0.module == .startupAndBg || $0.url.pathExtension == "plist" }) {
-                Task { await StartupAndBackgroundService.shared.refreshAll() }
+            if toTrash.contains(where: { $0.module == .startupAndBg || $0.url.pathExtension == "plist" || $0.url.pathExtension == "app" }) {
+                Task { await StartupAndBackgroundService.shared.refreshAll(waitIfBusy: true) }
             }
         }
         await refreshTrashHistory()
@@ -470,6 +611,8 @@ public final class AppState: ObservableObject {
                 freedBytes: result.freedBytes,
                 skippedCount: result.failures.count,
                 unlockedCount: result.unlockedImmutableCount,
+                revokedTCCCount: result.revokedTCCBundleCount,
+                flushedPrefsCount: result.flushedPrefDomainsCount,
                 skippedPaths: result.failures.map { $0.path }
             )
         }

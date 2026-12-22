@@ -15,18 +15,54 @@ public enum StartupChannel: String, Codable {
     case userCrontab = "User Crontab"
 }
 
+public struct FrozenStartupVaultRecord: Identifiable, Codable, Hashable {
+    public var id: String { originalPath }
+    public let label: String
+    public let channel: StartupChannel
+    public let originalPath: String
+    public let vaultedPlistPath: String
+    public let originalUID: UInt32
+    public let originalGID: UInt32
+    public let originalMode: UInt16
+    public let frozenAt: Date
+
+    public init(
+        label: String,
+        channel: StartupChannel,
+        originalPath: String,
+        vaultedPlistPath: String,
+        originalUID: UInt32,
+        originalGID: UInt32,
+        originalMode: UInt16,
+        frozenAt: Date = Date()
+    ) {
+        self.label = label
+        self.channel = channel
+        self.originalPath = originalPath
+        self.vaultedPlistPath = vaultedPlistPath
+        self.originalUID = originalUID
+        self.originalGID = originalGID
+        self.originalMode = originalMode
+        self.frozenAt = frozenAt
+    }
+}
+
 public struct StartupServiceItem: Identifiable, Hashable, Codable {
-    public var id: String { "\(channel.rawValue)|\(label)|\(plistOrSourcePath)" }
+    public var id: String { "\(channel.rawValue)|\(label)|\(originalPlistPath)" }
     public let label: String
     public let vendorGroupTitle: String
     public let channel: StartupChannel
+    /// Current path on disk (points inside `FrozenStartupVault/` while vaulted so Shopping Cart can trash it cleanly!)
     public let plistOrSourcePath: String
+    /// Original canonical path (e.g. `/Library/LaunchDaemons/net.pulsesecure.AccessService.plist`)
+    public let originalPlistPath: String
     public let executablePath: String?
     public let hostAppPath: String?
     public let teamID: String?
     public let runAtLoad: Bool
     public let keepAlive: Bool
     public var isFrozenByMacLimpar: Bool
+    public var isVaultedFromLoginItems: Bool
     public var runningPID: Int32?
     public let aliases: [String]
     public let humanSummary: String
@@ -38,12 +74,14 @@ public struct StartupServiceItem: Identifiable, Hashable, Codable {
         vendorGroupTitle: String,
         channel: StartupChannel,
         plistOrSourcePath: String,
+        originalPlistPath: String? = nil,
         executablePath: String?,
         hostAppPath: String?,
         teamID: String?,
         runAtLoad: Bool,
         keepAlive: Bool,
         isFrozenByMacLimpar: Bool,
+        isVaultedFromLoginItems: Bool = false,
         runningPID: Int32?,
         aliases: [String],
         humanSummary: String,
@@ -54,12 +92,14 @@ public struct StartupServiceItem: Identifiable, Hashable, Codable {
         self.vendorGroupTitle = vendorGroupTitle
         self.channel = channel
         self.plistOrSourcePath = plistOrSourcePath
+        self.originalPlistPath = originalPlistPath ?? plistOrSourcePath
         self.executablePath = executablePath
         self.hostAppPath = hostAppPath
         self.teamID = teamID
         self.runAtLoad = runAtLoad
         self.keepAlive = keepAlive
         self.isFrozenByMacLimpar = isFrozenByMacLimpar
+        self.isVaultedFromLoginItems = isVaultedFromLoginItems
         self.runningPID = runningPID
         self.aliases = aliases
         self.humanSummary = humanSummary
@@ -67,11 +107,11 @@ public struct StartupServiceItem: Identifiable, Hashable, Codable {
         self.isNewlyAddedSinceLastScan = isNewlyAddedSinceLastScan
     }
 
-    /// True ONLY for standalone `.plist` files outside `.app` bundles (deleting files inside `.app/Contents/...` breaks code signatures!).
+    /// True ONLY for standalone `.plist` files outside `.app` bundles (including vaulted `.plist`s inside `FrozenStartupVault`).
     public var hasStandaloneTrashablePlist: Bool {
         switch channel {
         case .userLaunchAgent, .systemLaunchAgent, .systemLaunchDaemon:
-            return !plistOrSourcePath.contains(".app/Contents/")
+            return !originalPlistPath.contains(".app/Contents/")
         case .embeddedLaunchAgent, .embeddedLaunchDaemon, .embeddedLoginItem, .userCrontab:
             return false
         }
@@ -81,7 +121,7 @@ public struct StartupServiceItem: Identifiable, Hashable, Codable {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return true }
         if label.lowercased().contains(q) || vendorGroupTitle.lowercased().contains(q) { return true }
-        if plistOrSourcePath.lowercased().contains(q) { return true }
+        if plistOrSourcePath.lowercased().contains(q) || originalPlistPath.lowercased().contains(q) { return true }
         if let exe = executablePath?.lowercased(), exe.contains(q) { return true }
         if let team = teamID?.lowercased(), team.contains(q) { return true }
         if isNewlyAddedSinceLastScan && (q == "new" || q.contains("新增")) { return true }
@@ -144,7 +184,8 @@ public struct RunningBackgroundProcess: Identifiable, Hashable {
     }
 }
 
-/// Module 7: Full-Spectrum Autostart Penetration, App-Embedded `SMAppService` Scanner, System Extension Detector & TCC Auditor.
+/// Module 7: Full-Spectrum Autostart Penetration, `FrozenStartupVault` (auto-clears System Settings -> Login Items switches!),
+/// App-Embedded `SMAppService` Scanner, System Extension Detector & TCC Auditor.
 public final class StartupAndBackgroundService: ObservableObject {
     public static let shared = StartupAndBackgroundService()
 
@@ -159,19 +200,35 @@ public final class StartupAndBackgroundService: ObservableObject {
     @Published public private(set) var busyActionIDs: Set<String> = []
 
     private let frozenLedgerURL: URL
+    private let vaultDirURL: URL
+    private let vaultRecordsURL: URL
     private var frozenLabels: Set<String> = []
+    private var vaultRecords: [String: FrozenStartupVaultRecord] = [:]
 
-    private static let startupSnapshotKey = "v9.startup_items"
-    private static let protectionSnapshotKey = "v9.protection_audit"
+    private static let startupSnapshotKey = "v10.startup_items"
+    private static let protectionSnapshotKey = "v10.protection_audit"
 
     private init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("MacLimpar", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let vaultDir = dir.appendingPathComponent("FrozenStartupVault", isDirectory: true)
+        try? FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
+
         self.frozenLedgerURL = dir.appendingPathComponent("frozen_startup_services.json")
+        self.vaultDirURL = vaultDir
+        self.vaultRecordsURL = dir.appendingPathComponent("frozen_startup_vault.json")
+
         if let data = try? Data(contentsOf: frozenLedgerURL),
            let saved = try? JSONDecoder().decode([String].self, from: data) {
             self.frozenLabels = Set(saved)
+        }
+        if let vData = try? Data(contentsOf: vaultRecordsURL),
+           let decoded = try? JSONDecoder().decode([FrozenStartupVaultRecord].self, from: vData) {
+            var map: [String: FrozenStartupVaultRecord] = [:]
+            for rec in decoded {
+                map[rec.originalPath] = rec
+            }
+            self.vaultRecords = map
         }
     }
 
@@ -179,9 +236,13 @@ public final class StartupAndBackgroundService: ObservableObject {
         protectionAuditEntries.filter { $0.isActionableRisk }.count
     }
 
-    private func saveFrozenLedger() {
+    private func saveFrozenLedgerAndVault() {
         if let data = try? JSONEncoder().encode(Array(frozenLabels)) {
             try? data.write(to: frozenLedgerURL)
+        }
+        let activeList = Array(vaultRecords.values).sorted { $0.originalPath < $1.originalPath }
+        if let vData = try? JSONEncoder().encode(activeList) {
+            try? vData.write(to: vaultRecordsURL)
         }
     }
 
@@ -219,17 +280,36 @@ public final class StartupAndBackgroundService: ObservableObject {
         defer { isScanning = false }
         let L = LocalizationManager.shared
 
+        // Prune vault records whose vaulted file was trashed by the user via Shopping Cart, or superseded by a fresh reinstall
+        var vaultChanged = false
+        for (origPath, rec) in vaultRecords {
+            if !FileManager.default.fileExists(atPath: rec.vaultedPlistPath) {
+                vaultRecords.removeValue(forKey: origPath)
+                frozenLabels.remove(rec.label)
+                vaultChanged = true
+            } else if FileManager.default.fileExists(atPath: origPath) && !AntiResurrectionStore.isMacLimparTombstoneFile(path: origPath) {
+                try? FileManager.default.removeItem(atPath: rec.vaultedPlistPath)
+                vaultRecords.removeValue(forKey: origPath)
+                frozenLabels.remove(rec.label)
+                vaultChanged = true
+            }
+        }
+        if vaultChanged {
+            saveFrozenLedgerAndVault()
+        }
+
         let previousIDs = Set(self.startupItems.map { $0.id })
         let hadPreviousBaseline = (self.lastScannedAt != nil)
         let previousCount = self.startupItems.count
         let frozenSnapshot = self.frozenLabels
+        let vaultSnapshot = Array(self.vaultRecords.values)
         let tombstonePaths = Set(AntiResurrectionStore.shared.entries.map { $0.targetPath })
 
         reporter?.report(0.12, L.tr("正在关联本机应用与开发者签名证书...", "正在關聯本機應用與開發者簽章憑證...", "Correlating installed apps & Team IDs..."), force: true)
         let installedApps = await DeepUninstallerService.shared.discoverInstalledApps(reporter: reporter)
         if reporter?.isCancelled == true { return }
 
-        reporter?.report(0.45, L.tr("正在穿透扫描 Launchd 目录、App 内嵌守护服务与定时任务...", "正在穿透掃描 Launchd 目錄、App 內嵌守護服務與排程任務...", "Scanning Launchd, embedded SMAppService daemons & crontab..."), force: true)
+        reporter?.report(0.45, L.tr("正在穿透扫描 Launchd 目录、休眠保险箱与 App 内嵌守护服务...", "正在穿透掃描 Launchd 目錄、休眠保險箱與 App 內嵌守護服務...", "Scanning Launchd, Frozen Vault & embedded SMAppService daemons..."), force: true)
         let launchctlRunningMap = (try? await ConcurrencyLimiter.shared.runUtility {
             Self.queryActiveLaunchctlPIDs()
         }) ?? [:]
@@ -238,7 +318,8 @@ public final class StartupAndBackgroundService: ObservableObject {
             Self.scanAllStartupChannels(
                 installedApps: installedApps,
                 activePIDs: launchctlRunningMap,
-                frozenLabels: frozenSnapshot
+                frozenLabels: frozenSnapshot,
+                vaultRecords: vaultSnapshot
             )
         }) ?? []
 
@@ -247,17 +328,15 @@ public final class StartupAndBackgroundService: ObservableObject {
             Self.scanNonAppleBackgroundProcesses(startupItems: rawStartups, installedApps: installedApps)
         }) ?? []
 
-        // Backfill runningPID for root `system/` LaunchDaemons (which unprivileged `launchctl list` hides) by matching live process executable paths!
         var newAdded = 0
         let annotatedStartups: [StartupServiceItem] = rawStartups.map { item in
             var copy = item
-            if copy.runningPID == nil, let exe = copy.executablePath {
+            if !copy.isVaultedFromLoginItems, copy.runningPID == nil, let exe = copy.executablePath {
                 if let matchedProc = discoveredProcs.first(where: { $0.executablePath == exe }) {
                     copy.runningPID = matchedProc.pid
                 }
             }
-            // If it is actively running right now, clear any stale frozen flag so UI always reflects truth
-            if copy.runningPID != nil && copy.isFrozenByMacLimpar {
+            if copy.runningPID != nil && copy.isFrozenByMacLimpar && !copy.isVaultedFromLoginItems {
                 copy.isFrozenByMacLimpar = false
             }
             if hadPreviousBaseline && !previousIDs.contains(item.id) {
@@ -302,12 +381,13 @@ public final class StartupAndBackgroundService: ObservableObject {
     private static func scanAllStartupChannels(
         installedApps: [InstalledAppBundle],
         activePIDs: [String: Int32],
-        frozenLabels: Set<String>
+        frozenLabels: Set<String>,
+        vaultRecords: [FrozenStartupVaultRecord]
     ) -> [StartupServiceItem] {
         let L = LocalizationManager.shared
         var items: [StartupServiceItem] = []
 
-        // 1. Scan all 3 standalone Launchd directories
+        // 1. Scan all 3 live Launchd directories
         let dirs: [(String, StartupChannel)] = [
             ("\(NSHomeDirectory())/Library/LaunchAgents", .userLaunchAgent),
             ("/Library/LaunchAgents", .systemLaunchAgent),
@@ -347,9 +427,9 @@ public final class StartupAndBackgroundService: ObservableObject {
                 }()
 
                 let tooltip = L.tr(
-                    "【停止并休眠】不删除软件，用 launchctl disable + bootout 彻底掐断开机自启与后台保活；左侧打勾可将此 .plist 移入垃圾桶。",
-                    "【停止並休眠】不刪除軟體，用 launchctl disable + bootout 徹底掐斷開機自啟與背景保活；左側打勾可將此 .plist 移入垃圾桶。",
-                    "Stop & Freeze unloads and disables auto-start/KeepAlive without deleting the app; check left box to move this .plist to Trash."
+                    "【停止并休眠】会自动停止服务并将 .plist 移入 MacLimpar 休眠保险箱，使其从系统设置“登录项与后台”中同步消失关闭；点【唤醒恢复】即可原样还原。",
+                    "【停止並休眠】會自動停止服務並將 .plist 移入 MacLimpar 休眠保險箱，使其從系統設定「登入項目與背景」中同步消失關閉；點【喚醒恢復】即可原樣還原。",
+                    "Stop & Freeze unloads this plist and vaults it so macOS Login Items turns OFF automatically; click Wake anytime to restore."
                 )
 
                 items.append(StartupServiceItem(
@@ -357,12 +437,14 @@ public final class StartupAndBackgroundService: ObservableObject {
                     vendorGroupTitle: resolved.vendorTitle,
                     channel: channel,
                     plistOrSourcePath: fullPath,
+                    originalPlistPath: fullPath,
                     executablePath: prog,
                     hostAppPath: resolved.hostAppPath,
                     teamID: team,
                     runAtLoad: runAtLoad,
                     keepAlive: keepAlive,
                     isFrozenByMacLimpar: frozenLabels.contains(label),
+                    isVaultedFromLoginItems: false,
                     runningPID: activePIDs[label],
                     aliases: resolved.aliases,
                     humanSummary: summary,
@@ -371,8 +453,51 @@ public final class StartupAndBackgroundService: ObservableObject {
             }
         }
 
-        // 2. Scan modern `SMAppService` embedded `Contents/Library/LaunchAgents` & `Contents/Library/LaunchDaemons` inside `.app` bundles!
-        // (Catches Little Snitch 6 `at.obdev.littlesnitch.daemon`/`agent`, Docker, Raycast, CleanMyMac, 1Password, Adobe, etc.!)
+        // 1B. Include vaulted (deep-frozen) standalone `.plist` items from `FrozenStartupVault/` so users can Wake or Trash them anytime!
+        for rec in vaultRecords where FileManager.default.fileExists(atPath: rec.vaultedPlistPath) && !FileManager.default.fileExists(atPath: rec.originalPath) {
+            let dict = NSDictionary(contentsOfFile: rec.vaultedPlistPath)
+            let prog = (dict?["Program"] as? String) ?? ((dict?["ProgramArguments"] as? [String])?.first)
+            let runAtLoad = (dict?["RunAtLoad"] as? Bool) ?? false
+            let keepAlive: Bool = {
+                if let b = dict?["KeepAlive"] as? Bool { return b }
+                if let d = dict?["KeepAlive"] as? NSDictionary { return d.count > 0 }
+                return false
+            }()
+            let team = prog.flatMap { DeepUninstallerService.extractCodesignTeamID(for: $0) }
+            let resolved = Self.resolveVendorIdentity(
+                label: rec.label,
+                executablePath: prog,
+                teamID: team,
+                installedApps: installedApps
+            )
+
+            items.append(StartupServiceItem(
+                label: rec.label,
+                vendorGroupTitle: resolved.vendorTitle,
+                channel: rec.channel,
+                plistOrSourcePath: rec.vaultedPlistPath,
+                originalPlistPath: rec.originalPath,
+                executablePath: prog,
+                hostAppPath: resolved.hostAppPath,
+                teamID: team,
+                runAtLoad: runAtLoad,
+                keepAlive: keepAlive,
+                isFrozenByMacLimpar: true,
+                isVaultedFromLoginItems: true,
+                runningPID: nil,
+                aliases: resolved.aliases + ["frozen", "vault", "休眠"],
+                humanSummary: L.tr("❄️ 已移入休眠保险箱（系统设置“登录项”开关已同步移除）",
+                                   "❄️ 已移入休眠保險箱（系統設定「登入項目」開關已同步移除）",
+                                   "❄️ Vaulted in Sleep Safe (removed from macOS Login Items)"),
+                hoverFreezeExplanation: L.tr(
+                    "该启动项已被移入 MacLimpar 休眠保险箱，彻底断绝后台运行且不再占用系统登录项列表；点右侧【唤醒恢复】即可放回原处恢复运行，或左侧打勾彻底移入废纸篓。",
+                    "該啟動項已被移入 MacLimpar 休眠保險箱，徹底斷絕背景執行且不再佔用系統登入項目清單；點右側【喚醒恢復】即可放回原處恢復執行，或左側打勾徹底移入垃圾桶。",
+                    "Safely parked in FrozenStartupVault so macOS Login Items stays clean; click Wake to restore or check left box to move to Trash."
+                )
+            ))
+        }
+
+        // 2. Scan modern `SMAppService` embedded `Contents/Library/LaunchAgents` & `Contents/Library/LaunchDaemons`
         for app in installedApps {
             let embeddedLaunchDirs: [(subpath: String, channel: StartupChannel)] = [
                 ("Contents/Library/LaunchAgents", .embeddedLaunchAgent),
@@ -407,21 +532,23 @@ public final class StartupAndBackgroundService: ObservableObject {
                         vendorGroupTitle: vendor?.app ?? app.name,
                         channel: channel,
                         plistOrSourcePath: fullPath,
+                        originalPlistPath: fullPath,
                         executablePath: resolvedExe,
                         hostAppPath: app.appURL.path,
                         teamID: app.teamID,
                         runAtLoad: runAtLoad,
                         keepAlive: keepAlive,
                         isFrozenByMacLimpar: frozenLabels.contains(label),
+                        isVaultedFromLoginItems: false,
                         runningPID: activePIDs[label],
                         aliases: [app.name, app.bundleID, label] + (vendor?.aliases ?? []),
                         humanSummary: channel == .embeddedLaunchDaemon
-                            ? L.tr("内嵌于 \(app.name).app 的系统级守护服务 (SMAppService Daemon)", "內嵌於 \(app.name).app 的系統級守護服務 (SMAppService Daemon)", "App-embedded SMAppService Daemon inside \(app.name).app")
-                            : L.tr("内嵌于 \(app.name).app 的用户后台服务 (SMAppService Agent)", "內嵌於 \(app.name).app 的使用者背景服務 (SMAppService Agent)", "App-embedded SMAppService Agent inside \(app.name).app"),
+                            ? L.tr("内嵌于 \(app.name).app 的系统守护服务 (SMAppService)", "內嵌於 \(app.name).app 的系統守護服務 (SMAppService)", "App-embedded SMAppService Daemon inside \(app.name).app")
+                            : L.tr("内嵌于 \(app.name).app 的后台服务 (SMAppService)", "內嵌於 \(app.name).app 的背景服務 (SMAppService)", "App-embedded SMAppService Agent inside \(app.name).app"),
                         hoverFreezeExplanation: L.tr(
-                            "位于主程序包内部（不可单删文件以免破坏签名）；点击右侧【停止并休眠】即可停止并禁止自启，也可在系统设置“登录项与延伸功能”中关闭。",
-                            "位於主程式包內部（不可單刪檔案以免破壞簽章）；點擊右側【停止並休眠】即可停止並禁止自啟，也可在系統設定「登入項目與延伸功能」中關閉。",
-                            "Bundled inside .app (cannot trash single plist without breaking signature); click Stop & Freeze to unload and disable."
+                            "嵌于 .app 主程序包内部（受 Apple 签名与 SIP BTM 库保护）；点【停止并休眠】可立即停止运行，若想整套连根清除请点组标题栏【一键全套清理】。",
+                            "嵌於 .app 主程式包內部（受 Apple 簽章與 SIP BTM 庫保護）；點【停止並休眠】可立即停止執行，若想整套連根清除請點組標題列【一鍵全套清理】。",
+                            "Bundled inside .app; click Stop & Freeze to halt, or One-Click Full Purge on the group header to uninstall completely."
                         )
                     ))
                 }
@@ -441,16 +568,18 @@ public final class StartupAndBackgroundService: ObservableObject {
                         vendorGroupTitle: vendor?.app ?? app.name,
                         channel: .embeddedLoginItem,
                         plistOrSourcePath: helper.path,
+                        originalPlistPath: helper.path,
                         executablePath: hExePath,
                         hostAppPath: app.appURL.path,
                         teamID: app.teamID,
                         runAtLoad: true,
                         keepAlive: false,
                         isFrozenByMacLimpar: frozenLabels.contains(hBID),
+                        isVaultedFromLoginItems: false,
                         runningPID: activePIDs[hBID],
                         aliases: [app.name, app.bundleID, hBID] + (vendor?.aliases ?? []),
                         humanSummary: L.tr("内嵌于 \(app.name).app 包内的登录自启助手", "內嵌於 \(app.name).app 套件內的登入自啟助手", "Login helper embedded inside \(app.name).app"),
-                        hoverFreezeExplanation: L.tr("内嵌登录项位于主程序包内；可点【停止并休眠】终止当前后台运行，或在系统设置“登录项与延伸功能”关闭允许在后台运行。", "內嵌登入項目位於主程式包內；可點【停止並休眠】終止目前背景執行，或在系統設定「登入項目與延伸功能」關閉允許在背景執行。", "Embedded login item; click Stop & Freeze or toggle off in System Settings > Login Items & Extensions.")
+                        hoverFreezeExplanation: L.tr("内嵌登录项位于主程序包内；可点【停止并休眠】终止当前后台运行，或点【一键全套清理】整套卸载。", "內嵌登入項目位於主程式包內；可點【停止並休眠】終止目前背景執行，或點【一鍵全套清理】整套移除。", "Embedded login item; click Stop & Freeze or One-Click Full Purge.")
                     ))
                 }
             }
@@ -466,12 +595,14 @@ public final class StartupAndBackgroundService: ObservableObject {
                     vendorGroupTitle: "User Scheduled Cron Tasks",
                     channel: .userCrontab,
                     plistOrSourcePath: trimmed,
+                    originalPlistPath: trimmed,
                     executablePath: nil,
                     hostAppPath: nil,
                     teamID: nil,
                     runAtLoad: false,
                     keepAlive: true,
                     isFrozenByMacLimpar: false,
+                    isVaultedFromLoginItems: false,
                     runningPID: nil,
                     aliases: ["cron", "crontab", "schedule", trimmed],
                     humanSummary: L.tr("用户定时任务：\(trimmed)", "使用者排程任務：\(trimmed)", "Cron job: \(trimmed)"),
@@ -624,25 +755,121 @@ public final class StartupAndBackgroundService: ObservableObject {
         return list.sorted { ($0.memoryMB + $0.cpuPercent * 10) > ($1.memoryMB + $1.cpuPercent * 10) }
     }
 
-    // MARK: - Freeze (Sleep), Wake (Restore), SystemExtensions Settings & TCC Reset
+    private func buildVaultDestinationPath(forOriginalPath origPath: String) -> String {
+        let base = URL(fileURLWithPath: origPath).lastPathComponent
+        var hash: UInt64 = 1469598103934665603
+        for b in origPath.utf8 {
+            hash ^= UInt64(b)
+            hash &*= 1099511628211
+        }
+        let hex = String(hash, radix: 16)
+        return vaultDirURL.appendingPathComponent("\(hex)_\(base)").path
+    }
+
+    // MARK: - Deep Vault Freeze (Auto-Removes from System Settings -> Login Items!) & Wake Restore
     @MainActor
     public func setFrozenState(_ freeze: Bool, for items: [StartupServiceItem], skipRefresh: Bool = false) async -> Bool {
         let uid = getuid()
+        let gid = getgid()
+        try? FileManager.default.createDirectory(at: vaultDirURL, withIntermediateDirectories: true)
+
         var userCmds: [String] = []
         var rootCmds: [String] = []
+        var pendingVaultInserts: [FrozenStartupVaultRecord] = []
+        var pendingVaultRemovals: [String] = []
 
         for item in items {
-            let qPlist = SafeTrashEngine.shared.shellQuote(item.plistOrSourcePath)
+            let origPath = item.originalPlistPath
+            let qOrig = SafeTrashEngine.shared.shellQuote(origPath)
             let qLabel = SafeTrashEngine.shared.shellQuote(item.label)
+            let vaultDest = vaultRecords[origPath]?.vaultedPlistPath ?? buildVaultDestinationPath(forOriginalPath: origPath)
+            let qVault = SafeTrashEngine.shared.shellQuote(vaultDest)
+
+            var st = stat()
+            let statOK = lstat(origPath, &st) == 0
+            let defaultUID: UInt32 = (item.channel == .userLaunchAgent) ? uid : 0
+            let defaultGID: UInt32 = (item.channel == .userLaunchAgent) ? gid : 0
+            let savedRec = vaultRecords[origPath]
+            let oUID = savedRec?.originalUID ?? (statOK ? st.st_uid : defaultUID)
+            let oGID = savedRec?.originalGID ?? (statOK ? st.st_gid : defaultGID)
+            let oMode = savedRec?.originalMode ?? (statOK ? UInt16(st.st_mode & 0o7777) : 0o644)
+
             switch item.channel {
             case .userLaunchAgent:
                 if freeze {
+                    userCmds.append("launchctl bootout gui/\(uid) \(qOrig) >/dev/null 2>&1 || launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl unload -w \(qOrig) >/dev/null 2>&1 || true")
                     userCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
-                    userCmds.append("launchctl bootout gui/\(uid) \(qPlist) >/dev/null 2>&1 || launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    if let pid = item.runningPID, pid > 0 {
+                        userCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                    }
+                    if !origPath.contains(".app/Contents/") {
+                        userCmds.append("if [ -e \(qOrig) ]; then chflags nouchg \(qOrig) >/dev/null 2>&1 || true ; mv -f \(qOrig) \(qVault) ; fi")
+                        pendingVaultInserts.append(FrozenStartupVaultRecord(
+                            label: item.label, channel: item.channel, originalPath: origPath,
+                            vaultedPlistPath: vaultDest, originalUID: oUID, originalGID: oGID, originalMode: oMode
+                        ))
+                    }
                 } else {
+                    if FileManager.default.fileExists(atPath: vaultDest) {
+                        let parentDir = SafeTrashEngine.shared.shellQuote(URL(fileURLWithPath: origPath).deletingLastPathComponent().path)
+                        userCmds.append("mkdir -p \(parentDir) && mv -f \(qVault) \(qOrig) && chmod \(String(oMode, radix: 8)) \(qOrig)")
+                        pendingVaultRemovals.append(origPath)
+                    }
                     userCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
-                    userCmds.append("launchctl bootstrap gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl bootstrap gui/\(uid) \(qOrig) >/dev/null 2>&1 || launchctl load -w \(qOrig) >/dev/null 2>&1 || true")
                 }
+
+            case .systemLaunchAgent:
+                if freeze {
+                    rootCmds.append("launchctl bootout gui/\(uid) \(qOrig) >/dev/null 2>&1 || launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl unload -w \(qOrig) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    if let pid = item.runningPID, pid > 0 {
+                        rootCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                    }
+                    if !origPath.contains(".app/Contents/") {
+                        rootCmds.append("if [ -e \(qOrig) ]; then chflags nouchg,noschg \(qOrig) >/dev/null 2>&1 || true ; mv -f \(qOrig) \(qVault) && chown \(uid):\(gid) \(qVault) ; fi")
+                        pendingVaultInserts.append(FrozenStartupVaultRecord(
+                            label: item.label, channel: item.channel, originalPath: origPath,
+                            vaultedPlistPath: vaultDest, originalUID: oUID, originalGID: oGID, originalMode: oMode
+                        ))
+                    }
+                } else {
+                    if FileManager.default.fileExists(atPath: vaultDest) {
+                        let parentDir = SafeTrashEngine.shared.shellQuote(URL(fileURLWithPath: origPath).deletingLastPathComponent().path)
+                        rootCmds.append("mkdir -p \(parentDir) && mv -f \(qVault) \(qOrig) && chown \(oUID):\(oGID) \(qOrig) && chmod \(String(oMode, radix: 8)) \(qOrig)")
+                        pendingVaultRemovals.append(origPath)
+                    }
+                    rootCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl bootstrap gui/\(uid) \(qOrig) >/dev/null 2>&1 || true")
+                }
+
+            case .systemLaunchDaemon:
+                if freeze {
+                    rootCmds.append("launchctl bootout system \(qOrig) >/dev/null 2>&1 || launchctl bootout system/\(qLabel) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl unload -w \(qOrig) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl disable system/\(qLabel) >/dev/null 2>&1 || true")
+                    if let pid = item.runningPID, pid > 0 {
+                        rootCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                    }
+                    if !origPath.contains(".app/Contents/") {
+                        rootCmds.append("if [ -e \(qOrig) ]; then chflags nouchg,noschg \(qOrig) >/dev/null 2>&1 || true ; mv -f \(qOrig) \(qVault) && chown \(uid):\(gid) \(qVault) ; fi")
+                        pendingVaultInserts.append(FrozenStartupVaultRecord(
+                            label: item.label, channel: item.channel, originalPath: origPath,
+                            vaultedPlistPath: vaultDest, originalUID: oUID, originalGID: oGID, originalMode: oMode
+                        ))
+                    }
+                } else {
+                    if FileManager.default.fileExists(atPath: vaultDest) {
+                        let parentDir = SafeTrashEngine.shared.shellQuote(URL(fileURLWithPath: origPath).deletingLastPathComponent().path)
+                        rootCmds.append("mkdir -p \(parentDir) && mv -f \(qVault) \(qOrig) && chown \(oUID):\(oGID) \(qOrig) && chmod \(String(oMode, radix: 8)) \(qOrig)")
+                        pendingVaultRemovals.append(origPath)
+                    }
+                    rootCmds.append("launchctl enable system/\(qLabel) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl bootstrap system \(qOrig) >/dev/null 2>&1 || launchctl load -w \(qOrig) >/dev/null 2>&1 || true")
+                }
+
             case .embeddedLaunchAgent:
                 if freeze {
                     userCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
@@ -652,27 +879,21 @@ public final class StartupAndBackgroundService: ObservableObject {
                     }
                 } else {
                     userCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
-                    userCmds.append("launchctl bootstrap gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl bootstrap gui/\(uid) \(qOrig) >/dev/null 2>&1 || true")
                 }
-            case .systemLaunchAgent:
-                if freeze {
-                    rootCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
-                    rootCmds.append("launchctl bootout gui/\(uid) \(qPlist) >/dev/null 2>&1 || launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
-                } else {
-                    rootCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
-                    rootCmds.append("launchctl bootstrap gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
-                }
-            case .systemLaunchDaemon, .embeddedLaunchDaemon:
+
+            case .embeddedLaunchDaemon:
                 if freeze {
                     rootCmds.append("launchctl disable system/\(qLabel) >/dev/null 2>&1 || true")
-                    rootCmds.append("launchctl bootout system/\(qLabel) >/dev/null 2>&1 || launchctl bootout system \(qPlist) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl bootout system/\(qLabel) >/dev/null 2>&1 || true")
                     if let pid = item.runningPID, pid > 0 {
                         rootCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
                     }
                 } else {
                     rootCmds.append("launchctl enable system/\(qLabel) >/dev/null 2>&1 || true")
-                    rootCmds.append("launchctl bootstrap system \(qPlist) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl bootstrap system \(qOrig) >/dev/null 2>&1 || true")
                 }
+
             case .embeddedLoginItem:
                 if freeze {
                     userCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
@@ -683,6 +904,7 @@ public final class StartupAndBackgroundService: ObservableObject {
                 } else {
                     userCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
                 }
+
             case .userCrontab:
                 break
             }
@@ -691,7 +913,7 @@ public final class StartupAndBackgroundService: ObservableObject {
         if !userCmds.isEmpty {
             let joinedUser = userCmds.joined(separator: "\n")
             _ = try? await ConcurrencyLimiter.shared.runUtility {
-                SafeSubprocessRunner.run(executable: "/bin/sh", arguments: ["-c", joinedUser], timeoutSeconds: 5.0)
+                SafeSubprocessRunner.run(executable: "/bin/sh", arguments: ["-c", joinedUser], timeoutSeconds: 6.0)
             }
         }
 
@@ -701,20 +923,24 @@ public final class StartupAndBackgroundService: ObservableObject {
         }
 
         if adminOK {
+            for rec in pendingVaultInserts where FileManager.default.fileExists(atPath: rec.vaultedPlistPath) {
+                vaultRecords[rec.originalPath] = rec
+            }
+            for orig in pendingVaultRemovals where !FileManager.default.fileExists(atPath: vaultRecords[orig]?.vaultedPlistPath ?? "/nonexistent") {
+                vaultRecords.removeValue(forKey: orig)
+            }
             for item in items {
                 if freeze { frozenLabels.insert(item.label) } else { frozenLabels.remove(item.label) }
             }
-            saveFrozenLedger()
+            saveFrozenLedgerAndVault()
             if !skipRefresh {
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                try? await Task.sleep(nanoseconds: 280_000_000)
                 await refreshAll(waitIfBusy: true)
             }
         }
         return adminOK
     }
 
-    /// Immediately halts linked Launchd services (`disable + bootout`) AND kills any non-SystemExtension background PIDs,
-    /// then forces a fresh live re-scan and returns an accurate status summary!
     @MainActor
     public func stopAndFreezeAuditEntry(_ auditEntry: ProtectionAuditEntry) async -> String {
         let L = LocalizationManager.shared
@@ -737,7 +963,6 @@ public final class StartupAndBackgroundService: ObservableObject {
 
         try? await Task.sleep(nanoseconds: 250_000_000)
 
-        // Escalate to SIGKILL for any stubborn non-SystemExtension process still alive after SIGTERM
         for pid in auditEntry.nonSysExtBackgroundPIDs where pid > 0 {
             if Darwin.kill(pid, 0) == 0 {
                 _ = Darwin.kill(pid, SIGKILL)
@@ -756,32 +981,23 @@ public final class StartupAndBackgroundService: ObservableObject {
         await refreshAll(waitIfBusy: true)
 
         if !ok {
-            return L.tr("⚠️ 未完成管理员授权，部分系统级守护服务未能停止。",
-                        "⚠️ 未完成管理員授權，部分系統級守護服務未能停止。",
-                        "⚠️ Authorization cancelled; some system daemons remain running.")
+            return L.tr("⚠️ 未完成管理员授权，部分系统级守护服务未能休眠。",
+                        "⚠️ 未完成管理員授權，部分系統級守護服務未能休眠。",
+                        "⚠️ Authorization cancelled; some system daemons remain active.")
         }
 
         if auditEntry.isSystemExtension {
             return L.tr(
-                "已停用可管控守护服务；该软件另有 macOS 系统延伸核心（受 SIP 保护会秒复活），请点该行右侧【延伸开关 ↗】在系统设置关闭！",
-                "已停用可管控守護服務；該軟體另有 macOS 系統延伸核心（受 SIP 保護會秒復活），請點該行右側【延伸開關 ↗】在系統設定關閉！",
-                "Stopped controllable helpers; to disable its SIP-managed System Extension permanently, click 'Extensions ↗' on the row."
-            )
-        }
-
-        let updatedEntry = protectionAuditEntries.first { $0.id == auditEntry.id }
-        if let rem = updatedEntry?.activeBackgroundPIDs.count, rem > 0 {
-            return L.tr(
-                "已执行停止指令，但系统登录项仍在自动拉起 (\(rem) 个进程)；请点【延伸开关 ↗】在“允许在后台运行”中关闭开关。",
-                "已執行停止指令，但系統登入項仍在自動拉起 (\(rem) 個進程)；請點【延伸開關 ↗】在「允許在背景執行」中關閉開關。",
-                "Process respawned by macOS Login Items (\(rem) active); click 'Extensions ↗' to toggle OFF 'Allow in the Background'."
+                "已休眠其守护服务并从系统登录项移入保险箱；该软件另有 SIP 保护的系统延伸核心，不想用时点【延伸开关 ↗】关闭，或点【全套清理】整套卸载！",
+                "已休眠其守護服務並從系統登入項移入保險箱；該軟體另有 SIP 保護的系統延伸核心，不想用時點【延伸開關 ↗】關閉，或點【全套清理】整套移除！",
+                "Vaulted controllable daemons; toggle OFF its SIP System Extension via 'Extensions ↗', or click 'Full Purge' to uninstall completely."
             )
         }
 
         return L.tr(
-            "✅ 已停止 \(auditEntry.displayTitle) 的后台运行并休眠开机自启！",
-            "✅ 已停止 \(auditEntry.displayTitle) 的背景執行並休眠開機自啟！",
-            "✅ Stopped background processes & froze autostart for \(auditEntry.displayTitle)!"
+            "✅ 已停止 \(auditEntry.displayTitle) 并将其启动项移入休眠保险箱（系统设置“登录项”已同步关闭）！",
+            "✅ 已停止 \(auditEntry.displayTitle) 並將其啟動項移入休眠保險箱（系統設定「登入項目」已同步關閉）！",
+            "✅ Stopped \(auditEntry.displayTitle) & vaulted startup plists (macOS Login Items automatically cleared)!"
         )
     }
 
@@ -794,9 +1010,9 @@ public final class StartupAndBackgroundService: ObservableObject {
         if !auditEntry.hasTCCDatabaseGrants && auditEntry.isSystemExtension {
             SMAppService.openSystemSettingsLoginItems()
             return L.tr(
-                "🧩 该项为 macOS 系统延伸核心（并非 TCC 隐私记录），已为您打开【登录项与延伸功能】，关闭对应开关即可彻底停用！",
-                "🧩 該項為 macOS 系統延伸核心（並非 TCC 隱私紀錄），已為您打開【登入項目與延伸功能】，關閉對應開關即可徹底停用！",
-                "🧩 System Extensions are managed in Login Items & Extensions (opened for you) — toggle OFF there to disable!"
+                "🧩 该项为 macOS 系统延伸核心，已为您打开【登录项与延伸功能】，关闭对应开关即可彻底停用！",
+                "🧩 該項為 macOS 系統延伸核心，已為您打開【登入項目與延伸功能】，關閉對應開關即可徹底停用！",
+                "🧩 System Extensions are managed in Login Items & Extensions (opened for you) — toggle OFF there!"
             )
         }
 
@@ -828,16 +1044,16 @@ public final class StartupAndBackgroundService: ObservableObject {
         } else if afterKeys.count < beforeKeys.count {
             AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
             return L.tr(
-                "已清除用户层权限；剩余 \(afterKeys.count) 项属 macOS SIP 保护的系统层开关，已打开【隐私与安全性】请手动拨关。",
-                "已清除使用者層權限；剩餘 \(afterKeys.count) 項屬 macOS SIP 保護的系統層開關，已打開【隱私權與安全性】請手動撥關。",
-                "Cleared user-level grants; \(afterKeys.count) SIP-protected system switch(es) must be toggled off manually in Privacy & Security (opened)."
+                "已清除用户层权限；剩余 \(afterKeys.count) 项属 macOS SIP 保护的系统层开关，已打开【隐私与安全性】请选中后点左下角 (−) 移除。",
+                "已清除使用者層權限；剩餘 \(afterKeys.count) 項屬 macOS SIP 保護的系統層開關，已打開【隱私權與安全性】請選中後點左下角 (−) 移除。",
+                "Cleared user-level grants; select remaining SIP system item(s) in Privacy & Security (opened) and click (−) to remove."
             )
         } else {
             AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
             return L.tr(
-                "该系统级权限受 macOS SIP 保护（禁止命令行静默篡改），已为您打开系统设置【隐私与安全性】，请手动关闭开关。",
-                "該系統級權限受 macOS SIP 保護（禁止命令列靜默篡改），已為您打開系統設定【隱私權與安全性】，請手動關閉開關。",
-                "This system-wide grant is SIP-protected against CLI removal; opened Privacy & Security so you can toggle it off."
+                "该系统级记录受 macOS SIP 保护，已为您打开【隐私与安全性】，选中该项后点击列表左下角减号 (−) 即可彻底删除。",
+                "該系統級紀錄受 macOS SIP 保護，已為您打開【隱私權與安全性】，選中該項後點擊清單左下角減號 (−) 即可徹底刪除。",
+                "SIP-protected system entry; select it in Privacy & Security (opened) and click the minus (−) button at bottom-left."
             )
         }
     }

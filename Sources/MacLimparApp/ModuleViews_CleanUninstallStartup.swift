@@ -231,7 +231,7 @@ public struct MoleCleanerView: View {
 @MainActor
 public final class DeepUninstallerViewModel: ObservableObject {
     public static let shared = DeepUninstallerViewModel()
-    private static let appsSnapshotKey = "v8.installed_apps"
+    private static let appsSnapshotKey = "v9.installed_apps"
 
     @Published public var subTab: Int = 0
     @Published public var apps: [InstalledAppBundle] = []
@@ -447,6 +447,31 @@ public struct DeepUninstallerView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
+                        if let selID = vm.selectedAppID,
+                           let selApp = vm.apps.first(where: { $0.id == selID }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: selApp.hasSystemExtensions ? "puzzlepiece.extension.fill" : "sparkles")
+                                    .font(.caption)
+                                    .foregroundColor(selApp.hasSystemExtensions ? MacLimparTheme.amberGold : MacLimparTheme.emeraldSafe)
+                                Text(selApp.hasSystemExtensions
+                                     ? L.tr("含系统延伸核心（共 \(1 + selApp.embeddedSubBundleIDs.count) 个子组件）：结算时将自动先清 TCC 权限、停守护服务，并调起 Finder 官方卸载系统延伸核心！",
+                                            "含系統延伸核心（共 \(1 + selApp.embeddedSubBundleIDs.count) 個子元件）：結算時將自動先清 TCC 權限、停守護服務，並調起 Finder 官方卸載系統延伸核心！",
+                                            "Has System Extension (\(1 + selApp.embeddedSubBundleIDs.count) sub-bundles): checkout revokes TCC first, halts daemons & recycles via Finder!")
+                                     : L.tr("干净卸载管线就绪：结算时将自动先撤销 \(1 + selApp.embeddedSubBundleIDs.count) 个组件 TCC 权限，移入垃圾桶后自动刷空 cfprefsd 注册偏好缓存。",
+                                            "乾淨卸載管線就緒：結算時將自動先撤銷 \(1 + selApp.embeddedSubBundleIDs.count) 個元件 TCC 權限，移入垃圾桶後自動刷空 cfprefsd 註冊偏好快取。",
+                                            "Clean pipeline ready: revokes \(1 + selApp.embeddedSubBundleIDs.count) TCC grant IDs before trashing & flushes cfprefsd cache."))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(
+                                (selApp.hasSystemExtensions ? MacLimparTheme.amberGold : MacLimparTheme.emeraldSafe).opacity(0.09)
+                            ))
+                        }
+
                         WheelFriendlyScrollList {
                             ForEach(focusedAppCandidates) { item in
                                 uninstallerCandidateRow(item)
@@ -620,9 +645,19 @@ public struct DeepUninstallerView: View {
             HStack(spacing: 9) {
                 RealFileIconView(path: app.appURL.path, size: 26)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(app.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(app.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        if app.hasSystemExtensions {
+                            Text(L.tr("🧩延伸", "🧩延伸", "🧩Ext"))
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(MacLimparTheme.amberGold.opacity(0.18))
+                                .foregroundColor(Color(red: 0.80, green: 0.38, blue: 0.05))
+                                .clipShape(Capsule())
+                        }
+                    }
                     Text(app.bundleID)
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -927,19 +962,65 @@ public struct StartupBackgroundView: View {
         WheelFriendlyScrollList(spacing: 10) {
             ForEach(groupedVendors, id: \.vendor) { group in
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(group.vendor).font(.headline)
                         Text("(\(group.items.count))").font(.caption).foregroundColor(.secondary)
                         Spacer()
-                        Button(L.tr("整组停止并休眠", "整組停止並休眠", "Stop & Freeze All")) {
-                            Task { _ = await service.setFrozenState(true, for: group.items) }
+
+                        Button {
+                            Task {
+                                let ok = await service.setFrozenState(true, for: group.items)
+                                if ok {
+                                    appState.statusBanner = L.tr(
+                                        "❄️ 已休眠「\(group.vendor)」并移入保险箱（系统设置“登录项”已同步关闭）！",
+                                        "❄️ 已休眠「\(group.vendor)」並移入保險箱（系統設定「登入項目」已同步關閉）！",
+                                        "❄️ Froze & vaulted \(group.vendor) (macOS Login Items automatically cleared)!"
+                                    )
+                                }
+                            }
+                        } label: {
+                            Text(L.tr("整组停止并休眠", "整組停止並休眠", "Stop & Freeze All"))
+                                .font(.caption)
+                        }
+                        .help(L.tr("不删软件，停止后台运行并将启动项移入休眠保险箱（系统设置“登录项”开关会自动消失/关闭）",
+                                   "不刪軟體，停止背景執行並將啟動項移入休眠保險箱（系統設定「登入項目」開關會自動消失/關閉）",
+                                   "Stops services & vaults plists so macOS Login Items turns OFF automatically without deleting the app"))
+
+                        Button(L.tr("整组唤醒", "整組喚醒", "Wake All")) {
+                            Task {
+                                let ok = await service.setFrozenState(false, for: group.items)
+                                if ok {
+                                    appState.statusBanner = L.tr(
+                                        "☀️ 已从休眠保险箱恢复「\(group.vendor)」开机服务。",
+                                        "☀️ 已從休眠保險箱恢復「\(group.vendor)」開機服務。",
+                                        "☀️ Restored \(group.vendor) services from Sleep Vault."
+                                    )
+                                }
+                            }
                         }
                         .font(.caption)
 
-                        Button(L.tr("整组唤醒", "整組喚醒", "Wake All")) {
-                            Task { _ = await service.setFrozenState(false, for: group.items) }
+                        if group.vendor != "User Scheduled Cron Tasks" {
+                            Button {
+                                let hostPaths = group.items.compactMap { $0.hostAppPath }
+                                let ids = group.items.map { $0.label } + group.items.flatMap { $0.aliases }
+                                Task {
+                                    await appState.oneClickGatherFullVendorSuiteToCart(
+                                        vendorTitle: group.vendor,
+                                        hostAppPaths: hostPaths,
+                                        identifiers: ids,
+                                        startupItems: group.items
+                                    )
+                                }
+                            } label: {
+                                Label(L.tr("一键全套清理", "一鍵全套清理", "Full Purge"), systemImage: "cart.badge.plus")
+                                    .font(.caption)
+                            }
+                            .tint(MacLimparTheme.coralAlert)
+                            .help(L.tr("小白一键省心卸载：自动搜齐该软件的主程序、所有马甲自启服务与残留配置并打开购物车，一次清干净！",
+                                       "小白一鍵省心卸載：自動搜齊該軟體的主程式、所有馬甲自啟服務與殘留設定並打開購物車，一次清乾淨！",
+                                       "1-Click Full Suite Purge: gathers main .app, all daemons & leftovers into Cleanup Cart!"))
                         }
-                        .font(.caption)
                     }
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
@@ -1232,6 +1313,28 @@ public struct StartupBackgroundView: View {
                                    "呼叫 tccutil 撤銷隱私授權（若受 SIP 鎖死將為您打開系統隱私設定）",
                                    "Revoke TCC permissions (opens System Settings if SIP-locked)"))
                     }
+
+                    if entry.hostAppPath != nil || !entry.linkedStartupLabels.isEmpty {
+                        Button(L.tr("全套清理", "全套清理", "Full Purge")) {
+                            let labelSet = Set(entry.linkedStartupLabels)
+                            let matchedStartups = service.startupItems.filter { labelSet.contains($0.label) }
+                            let hostPaths = [entry.hostAppPath].compactMap { $0 }
+                            let ids = [entry.clientIdentifier] + entry.linkedStartupLabels + entry.aliases
+                            Task {
+                                await appState.oneClickGatherFullVendorSuiteToCart(
+                                    vendorTitle: entry.displayTitle,
+                                    hostAppPaths: hostPaths,
+                                    identifiers: ids,
+                                    startupItems: matchedStartups
+                                )
+                            }
+                        }
+                        .controlSize(.small)
+                        .tint(MacLimparTheme.coralAlert)
+                        .help(L.tr("一键搜齐该软件的主程序、后台服务与全盘残留放进购物车，一次连根拔除",
+                                   "一鍵搜齊該軟體的主程式、背景服務與全盤殘留放進購物車，一次連根拔除",
+                                   "Gather main .app, background services & leftovers into Cleanup Cart in 1 click"))
+                    }
                 }
             }
         }
@@ -1336,6 +1439,13 @@ public struct StartupBackgroundView: View {
                             tooltipTitle: L.tr("正在后台运行", "正在背景執行", "Currently Running"),
                             tooltipBody: item.hoverFreezeExplanation
                         )
+                    } else if item.isVaultedFromLoginItems {
+                        HoverExplainBadge(
+                            label: L.tr("❄️ 已休眠(系统登录项已关)", "❄️ 已休眠(系統登入項已關)", "❄️ Vaulted (Login Item Off)"),
+                            color: MacLimparTheme.azulejoBlue,
+                            tooltipTitle: L.tr("已移入休眠保险箱，系统设置开关已同步移除", "已移入休眠保險箱，系統設定開關已同步移除", "Vaulted out of Launchd & macOS Login Items"),
+                            tooltipBody: item.hoverFreezeExplanation
+                        )
                     } else if item.isFrozenByMacLimpar {
                         HoverExplainBadge(
                             label: L.tr("已停止并休眠", "已停止並休眠", "Stopped & Frozen"),
@@ -1353,7 +1463,7 @@ public struct StartupBackgroundView: View {
                         )
                     }
                 }
-                Text(item.plistOrSourcePath).font(.system(size: 10, design: .monospaced)).foregroundColor(.secondary).lineLimit(1)
+                Text(item.originalPlistPath).font(.system(size: 10, design: .monospaced)).foregroundColor(.secondary).lineLimit(1)
             }
             Spacer()
             Button(item.isFrozenByMacLimpar ? L.tr("唤醒恢复", "喚醒恢復", "Wake") : L.tr("停止并休眠", "停止並休眠", "Stop & Freeze")) {

@@ -7,27 +7,53 @@ public struct InstalledAppBundle: Identifiable, Hashable, Codable {
     public let name: String
     public let bundleID: String
     public let teamID: String?
+    public let vendorOrgName: String?
+    public let embeddedSubBundleIDs: [String]
+    public let hasSystemExtensions: Bool
     public let appURL: URL
     public let appSizeBytes: Int64
 
-    public init(id: String, name: String, bundleID: String, teamID: String?, appURL: URL, appSizeBytes: Int64) {
+    public init(
+        id: String,
+        name: String,
+        bundleID: String,
+        teamID: String?,
+        vendorOrgName: String? = nil,
+        embeddedSubBundleIDs: [String] = [],
+        hasSystemExtensions: Bool = false,
+        appURL: URL,
+        appSizeBytes: Int64
+    ) {
         self.id = id
         self.name = name
         self.bundleID = bundleID
         self.teamID = teamID
+        self.vendorOrgName = vendorOrgName
+        self.embeddedSubBundleIDs = embeddedSubBundleIDs
+        self.hasSystemExtensions = hasSystemExtensions
         self.appURL = appURL
         self.appSizeBytes = appSizeBytes
     }
 }
 
-/// Module 2: Deep App Uninstaller + Standalone Orphaned Leftovers ("Remaining Files") Scanner.
-/// Enforces confidence tiers: exact Bundle ID items checked by default; fuzzy vendor/name & App Group items unchecked!
+public struct CodesignIdentityMeta {
+    public let teamID: String?
+    public let vendorOrgName: String?
+
+    public init(teamID: String?, vendorOrgName: String?) {
+        self.teamID = teamID
+        self.vendorOrgName = vendorOrgName
+    }
+}
+
+/// Module 2: Revo-Grade 18-Directory Deep App Uninstaller + Full-System Orphaned Leftovers Scanner.
+/// - Discovers user `~/Library`, system `/Library`, `PrivilegedHelperTools`, depth-2 vendor parent folders (e.g. `/Library/Application Support/Objective Development/Little Snitch`), `.pkg` BOM receipts, and all embedded sub-bundles/SystemExtensions.
 public final class DeepUninstallerService {
     public static let shared = DeepUninstallerService()
     private init() {}
 
     public func discoverInstalledApps(reporter: JobProgressReporter? = nil) async -> [InstalledAppBundle] {
-        reporter?.report(0.10, LocalizationManager.shared.tr("正在枚举 /Applications 与 Spotlight 应用目录...", "正在列舉 /Applications 與 Spotlight 應用目錄...", "Enumerating /Applications & Spotlight bundles..."), force: true)
+        reporter?.report(0.10, LocalizationManager.shared.tr("正在枚举 /Applications 与嵌套子组件签名...", "正在列舉 /Applications 與巢狀子元件簽章...", "Enumerating /Applications & sub-bundle signatures..."), force: true)
         return (try? await ConcurrencyLimiter.shared.runUtility {
             var appURLs = Set<URL>()
             let roots = [
@@ -46,7 +72,6 @@ public final class DeepUninstallerService {
                 }
             }
 
-            // Supplement via Spotlight `mdfind` for apps installed in non-standard paths
             let mdfind = Process()
             mdfind.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
             mdfind.arguments = ["kMDItemContentType == 'com.apple.application-bundle'"]
@@ -78,17 +103,93 @@ public final class DeepUninstallerService {
                     ?? (plist["CFBundleName"] as? String)
                     ?? url.deletingPathExtension().lastPathComponent
                 let size = PhysicalFileInspector.directoryPhysicalBytes(at: url, maxEntries: 15_000)
-                let team = Self.extractCodesignTeamID(for: url.path)
-                bundles.append(InstalledAppBundle(id: "\(bid)|\(url.path)", name: name, bundleID: bid, teamID: team, appURL: url, appSizeBytes: size))
+                let signMeta = Self.extractCodesignMeta(for: url.path)
+                let subScan = Self.inspectEmbeddedSubBundles(inAppURL: url)
+
+                bundles.append(InstalledAppBundle(
+                    id: "\(bid)|\(url.path)",
+                    name: name,
+                    bundleID: bid,
+                    teamID: signMeta.teamID,
+                    vendorOrgName: signMeta.vendorOrgName,
+                    embeddedSubBundleIDs: subScan.subIDs,
+                    hasSystemExtensions: subScan.hasSysExt,
+                    appURL: url,
+                    appSizeBytes: size
+                ))
             }
             return bundles.sorted { $0.appSizeBytes > $1.appSizeBytes }
         }) ?? []
+    }
+
+    private struct EmbeddedSubBundleScan {
+        let subIDs: [String]
+        let hasSysExt: Bool
+    }
+
+    private static func inspectEmbeddedSubBundles(inAppURL appURL: URL) -> EmbeddedSubBundleScan {
+        var ids = Set<String>()
+        var hasSysExt = false
+
+        let bundleSubdirs = [
+            "Contents/Library/SystemExtensions",
+            "Contents/Library/LoginItems",
+            "Contents/XPCServices",
+            "Contents/PlugIns"
+        ]
+        for rel in bundleSubdirs {
+            let dir = appURL.appendingPathComponent(rel)
+            guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for item in items {
+                if item.pathExtension == "systemextension" {
+                    hasSysExt = true
+                }
+                if let info = NSDictionary(contentsOf: item.appendingPathComponent("Contents/Info.plist")),
+                   let sbid = info["CFBundleIdentifier"] as? String,
+                   !sbid.isEmpty, !sbid.hasPrefix("com.apple.") {
+                    ids.insert(sbid)
+                }
+            }
+        }
+
+        let plistSubdirs = [
+            "Contents/Library/LaunchDaemons",
+            "Contents/Library/LaunchAgents"
+        ]
+        for rel in plistSubdirs {
+            let dir = appURL.appendingPathComponent(rel)
+            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for f in files where f.pathExtension == "plist" {
+                if let dict = NSDictionary(contentsOf: f),
+                   let label = dict["Label"] as? String,
+                   !label.isEmpty, !label.hasPrefix("com.apple.") {
+                    ids.insert(label)
+                }
+            }
+        }
+
+        return EmbeddedSubBundleScan(subIDs: Array(ids).sorted(), hasSysExt: hasSysExt)
     }
 
     public func buildUninstallPlan(for app: InstalledAppBundle, allInstalled: [InstalledAppBundle]) async -> [CleanupCandidate] {
         await PkgReceiptIndexer.shared.syncReceiptsToSQLite()
         let L = LocalizationManager.shared
         let siblingExists = allInstalled.contains { $0.bundleID == app.bundleID && $0.appURL != app.appURL }
+
+        let mainDesc: String = {
+            if app.hasSystemExtensions {
+                return L.tr(
+                    "主程序包 (\(app.bundleID)) · 含系统延伸核心：结算时将自动先撤销全部子权限、停用守护服务并调用 Finder 官方注销延伸核心",
+                    "主程式包 (\(app.bundleID)) · 含系統延伸核心：結算時將自動先撤銷全部子權限、停用守護服務並呼叫 Finder 官方註銷延伸核心",
+                    "Main Bundle (\(app.bundleID)) · Includes System Extension: auto-revokes TCC grants, stops daemons & recycles via Finder"
+                )
+            }
+            return L.tr(
+                "应用程序主程序包 (\(app.bundleID)) · 结算时将自动先撤销 TCC 隐私权限并刷新系统偏好缓存",
+                "應用程式主程式包 (\(app.bundleID)) · 結算時將自動先撤銷 TCC 隱私權限並刷新系統偏好快取",
+                "Main Application Bundle (\(app.bundleID)) · Auto-revokes TCC grants & flushes cfprefsd before trashing"
+            )
+        }()
 
         var list: [CleanupCandidate] = [
             CleanupCandidate(
@@ -100,75 +201,173 @@ public final class DeepUninstallerService {
                 categoryKey: "Application Bundle",
                 hostAppName: app.name,
                 hostAppPath: app.appURL.path,
-                vendorAliases: [app.bundleID, app.teamID ?? ""].filter { !$0.isEmpty },
+                vendorAliases: ([app.bundleID, app.teamID ?? ""] + app.embeddedSubBundleIDs).filter { !$0.isEmpty },
                 humanTitle: "\(app.name) (.app)",
-                humanDescription: L.tr("应用程序主程序包 (\(app.bundleID))", "應用程式主程式包 (\(app.bundleID))", "Main Application Bundle (\(app.bundleID))"),
-                hoverImpactNote: L.tr("移入废纸篓即可卸载主程序；未清空废纸篓前可随时拖回还原。", "移入垃圾桶即可解除安裝主程式；未清空垃圾桶前可隨時拖回還原。", "Moves the main .app bundle to Trash; restorable while in Trash.")
+                humanDescription: mainDesc,
+                hoverImpactNote: L.tr("结算时遵循先清 TCC 权限、再卸守护服务、后移入废纸篓并刷新 cfprefsd 的标准干净卸载顺序。",
+                                      "結算時遵循先清 TCC 權限、再卸守護服務、後移入垃圾桶並刷新 cfprefsd 的標準乾淨卸載順序。",
+                                      "Executes Pre-Trash TCC revocation, launchctl bootout, Finder recycle, and cfprefsd cache flush.")
             )
         ]
 
-        // Protect shared data if another copy of the exact same Bundle ID is still installed
         if siblingExists { return list }
 
+        var seenPaths = Set<String>([app.appURL.path])
+        func appendUnique(_ candidate: CleanupCandidate) {
+            let p = candidate.url.path
+            guard !SafeTrashEngine.shared.isProtectedSystemPath(p),
+                  seenPaths.insert(p).inserted else { return }
+            list.append(candidate)
+        }
+
         let homeLib = "\(NSHomeDirectory())/Library"
-        let exactLocations: [(dir: String, desc: String)] = [
-            ("\(homeLib)/Caches", "App Runtime Cache"),
-            ("\(homeLib)/Preferences", "App Preferences (.plist)"),
-            ("\(homeLib)/Containers", "Sandboxed App Container"),
-            ("\(homeLib)/Saved Application State", "Window Restore State"),
-            ("\(homeLib)/HTTPStorages", "Web & Cookie Storage"),
-            ("\(homeLib)/WebKit", "WebKit Engine Storage"),
-            ("\(homeLib)/Logs", "Application Logs")
+        let bidLower = app.bundleID.lowercased()
+        let allKnownIDsLower = Set(([bidLower] + app.embeddedSubBundleIDs.map { $0.lowercased() }))
+        let nameToken = app.name.lowercased().replacingOccurrences(of: " ", with: "")
+        let orgToken: String = {
+            guard let org = app.vendorOrgName?.lowercased() else { return "" }
+            let cleaned = org
+                .replacingOccurrences(of: "software", with: "")
+                .replacingOccurrences(of: "gmbh", with: "")
+                .replacingOccurrences(of: "inc.", with: "")
+                .replacingOccurrences(of: "inc", with: "")
+                .replacingOccurrences(of: "llc", with: "")
+                .replacingOccurrences(of: "ltd", with: "")
+                .replacingOccurrences(of: "corp", with: "")
+                .replacingOccurrences(of: ",", with: "")
+                .replacingOccurrences(of: ".", with: "")
+                .replacingOccurrences(of: " ", with: "")
+            return cleaned.count >= 4 ? cleaned : ""
+        }()
+
+        // Check if another installed app from the SAME vendor/TeamID is still installed (so we don't auto-check shared vendor parent dirs!)
+        let otherSameVendorAppExists = allInstalled.contains { other in
+            guard other.appURL != app.appURL else { return false }
+            if let t1 = app.teamID, let t2 = other.teamID, !t1.isEmpty, t1 == t2 { return true }
+            let p1 = bidLower.split(separator: ".")
+            let p2 = other.bundleID.lowercased().split(separator: ".")
+            return p1.count >= 2 && p2.count >= 2 && p1.prefix(2) == p2.prefix(2)
+        }
+
+        // 1. User & System Exact Bundle-ID Match Directories (13 locations!)
+        let exactLocations: [String] = [
+            "\(homeLib)/Caches",
+            "\(homeLib)/Preferences",
+            "\(homeLib)/Preferences/ByHost",
+            "\(homeLib)/Containers",
+            "\(homeLib)/Saved Application State",
+            "\(homeLib)/HTTPStorages",
+            "\(homeLib)/WebKit",
+            "\(homeLib)/Logs",
+            "\(homeLib)/Cookies",
+            "\(homeLib)/Application Scripts",
+            "/Library/Preferences",
+            "/Library/Caches",
+            "/Library/Logs"
         ]
 
-        let bidLower = app.bundleID.lowercased()
-        let nameToken = app.name.lowercased().replacingOccurrences(of: " ", with: "")
-
-        for (dir, _) in exactLocations {
+        for dir in exactLocations {
             guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
             for entry in entries {
                 let eLower = entry.lowercased()
-                let fullURL = URL(fileURLWithPath: "\(dir)/\(entry)")
-                if eLower == bidLower || eLower == "\(bidLower).plist" || eLower.hasPrefix("\(bidLower).") {
-                    let sz = PhysicalFileInspector.directoryPhysicalBytes(at: fullURL, maxEntries: 10_000)
-                    let exp = HumanKnowledgeBase.explain(url: fullURL)
-                    list.append(CleanupCandidate(
-                        url: fullURL, physicalBytes: sz, confidence: .safeExact,
-                        module: .deepUninstaller, categoryKey: "Exact Bundle Match",
-                        hostAppName: app.name, hostAppPath: app.appURL.path,
-                        vendorAliases: [app.bundleID], humanTitle: exp.title,
-                        humanDescription: exp.description, hoverImpactNote: exp.hoverImpact
-                    ))
+                if eLower.hasPrefix("com.apple.") { continue }
+                let matchesExactID = allKnownIDsLower.contains { kid in
+                    eLower == kid || eLower == "\(kid).plist" || eLower == "\(kid).savedstate" || eLower == "\(kid).binarycookies" || eLower.hasPrefix("\(kid).")
                 }
-            }
-        }
+                guard matchesExactID else { continue }
 
-        // Fuzzy / Personal Data & App Group Containers -> UNCHECKED by default (`reviewSuggested`)
-        for fuzzyDir in ["\(homeLib)/Application Support", "\(homeLib)/Group Containers", "/Library/Application Support"] {
-            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: fuzzyDir) else { continue }
-            for entry in entries {
-                let eLower = entry.lowercased()
-                let matchesBID = eLower.contains(bidLower)
-                let matchesTeam = (app.teamID != nil && fuzzyDir.hasSuffix("Group Containers") && eLower.hasPrefix(app.teamID!.lowercased() + "."))
-                let matchesName = nameToken.count >= 4 && eLower.replacingOccurrences(of: " ", with: "").contains(nameToken)
-                guard matchesBID || matchesTeam || matchesName else { continue }
-
-                let fullURL = URL(fileURLWithPath: "\(fuzzyDir)/\(entry)")
+                let fullURL = URL(fileURLWithPath: "\(dir)/\(entry)")
                 let sz = PhysicalFileInspector.directoryPhysicalBytes(at: fullURL, maxEntries: 10_000)
                 let exp = HumanKnowledgeBase.explain(url: fullURL)
-                list.append(CleanupCandidate(
-                    url: fullURL, physicalBytes: sz,
-                    requiresAdmin: !FileManager.default.isDeletableFile(atPath: fullURL.path),
-                    confidence: .reviewSuggested, isSelected: false,
-                    module: .deepUninstaller, categoryKey: "Personal Data & App Groups (Review)",
-                    hostAppName: app.name, hostAppPath: app.appURL.path,
-                    vendorAliases: [app.bundleID, app.teamID ?? ""],
-                    humanTitle: exp.title, humanDescription: exp.description, hoverImpactNote: exp.hoverImpact
+                appendUnique(CleanupCandidate(
+                    url: fullURL,
+                    physicalBytes: sz,
+                    requiresAdmin: dir.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: fullURL.path),
+                    confidence: .safeExact,
+                    isSelected: true,
+                    module: .deepUninstaller,
+                    categoryKey: "Exact Bundle Match",
+                    hostAppName: app.name,
+                    hostAppPath: app.appURL.path,
+                    vendorAliases: [app.bundleID],
+                    humanTitle: exp.title,
+                    humanDescription: exp.description,
+                    hoverImpactNote: exp.hoverImpact
                 ))
             }
         }
 
-        // LaunchAgents & LaunchDaemons linked by Bundle ID, Team ID, or executable path inside the .app
+        // 2. Application Support & Group Containers (including Depth-2 Vendor Parent Folders like `/Library/Application Support/Objective Development/Little Snitch`!)
+        for fuzzyDir in ["\(homeLib)/Application Support", "\(homeLib)/Group Containers", "/Library/Application Support"] {
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: fuzzyDir) else { continue }
+            for entry in entries where !entry.lowercased().hasPrefix("com.apple.") && entry != "Apple" {
+                let eLower = entry.lowercased()
+                let eCompact = eLower.replacingOccurrences(of: " ", with: "")
+                let fullURL = URL(fileURLWithPath: "\(fuzzyDir)/\(entry)")
+
+                let matchesBID = allKnownIDsLower.contains { eLower.contains($0) }
+                let matchesTeam = (app.teamID != nil && fuzzyDir.hasSuffix("Group Containers") && eLower.hasPrefix(app.teamID!.lowercased() + "."))
+                let matchesName = (nameToken.count >= 3 && eCompact == nameToken) || (nameToken.count >= 4 && eCompact.contains(nameToken))
+
+                if matchesBID || matchesTeam || matchesName {
+                    let sz = PhysicalFileInspector.directoryPhysicalBytes(at: fullURL, maxEntries: 10_000)
+                    let exp = HumanKnowledgeBase.explain(url: fullURL)
+                    appendUnique(CleanupCandidate(
+                        url: fullURL,
+                        physicalBytes: sz,
+                        requiresAdmin: fuzzyDir.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: fullURL.path),
+                        confidence: matchesBID ? .safeExact : .reviewSuggested,
+                        isSelected: matchesBID && !otherSameVendorAppExists,
+                        module: .deepUninstaller,
+                        categoryKey: "App Support & Group Containers",
+                        hostAppName: app.name,
+                        hostAppPath: app.appURL.path,
+                        vendorAliases: [app.bundleID, app.teamID ?? ""],
+                        humanTitle: exp.title,
+                        humanDescription: exp.description,
+                        hoverImpactNote: exp.hoverImpact
+                    ))
+                    continue
+                }
+
+                // Depth-2 inspection inside vendor-named parent folder (e.g. `Objective Development/Little Snitch`)
+                let vendorTokenFromBID: String = {
+                    let parts = bidLower.split(separator: ".")
+                    return parts.count >= 2 && parts[1].count >= 4 ? String(parts[1]) : ""
+                }()
+                let looksLikeVendorParent = (!orgToken.isEmpty && eCompact.contains(orgToken))
+                    || (!vendorTokenFromBID.isEmpty && eCompact.contains(vendorTokenFromBID))
+
+                if looksLikeVendorParent,
+                   let children = try? FileManager.default.contentsOfDirectory(atPath: fullURL.path) {
+                    for child in children {
+                        let cCompact = child.lowercased().replacingOccurrences(of: " ", with: "")
+                        if (nameToken.count >= 3 && cCompact.contains(nameToken)) || allKnownIDsLower.contains(where: { child.lowercased().contains($0) }) {
+                            let targetURL = (!otherSameVendorAppExists && children.filter({ !$0.hasPrefix(".") }).count <= 1) ? fullURL : fullURL.appendingPathComponent(child)
+                            let sz = PhysicalFileInspector.directoryPhysicalBytes(at: targetURL, maxEntries: 10_000)
+                            let exp = HumanKnowledgeBase.explain(url: targetURL)
+                            appendUnique(CleanupCandidate(
+                                url: targetURL,
+                                physicalBytes: sz,
+                                requiresAdmin: fuzzyDir.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: targetURL.path),
+                                confidence: .reviewSuggested,
+                                isSelected: false,
+                                module: .deepUninstaller,
+                                categoryKey: "Vendor Application Support",
+                                hostAppName: app.name,
+                                hostAppPath: app.appURL.path,
+                                vendorAliases: [app.bundleID, app.vendorOrgName ?? ""],
+                                humanTitle: exp.title,
+                                humanDescription: exp.description,
+                                hoverImpactNote: exp.hoverImpact
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. LaunchAgents, LaunchDaemons & Legacy `/Library/PrivilegedHelperTools` (`SMJobBless` root helpers!)
         let plistDirs = ["\(homeLib)/LaunchAgents", "/Library/LaunchAgents", "/Library/LaunchDaemons"]
         for pDir in plistDirs {
             guard let entries = try? FileManager.default.contentsOfDirectory(atPath: pDir) else { continue }
@@ -177,17 +376,17 @@ public final class DeepUninstallerService {
                 let dict = NSDictionary(contentsOfFile: fullPath)
                 let prog = (dict?["Program"] as? String) ?? ((dict?["ProgramArguments"] as? [String])?.first ?? "")
                 let progMatchesApp = !prog.isEmpty && prog.hasPrefix(app.appURL.path)
-                let idMatches = entry.lowercased().hasPrefix(bidLower)
-                let teamMatches = (app.teamID != nil && !prog.isEmpty && Self.extractCodesignTeamID(for: prog) == app.teamID)
+                let idMatches = allKnownIDsLower.contains { entry.lowercased().hasPrefix($0) }
+                let teamMatches = (!otherSameVendorAppExists && app.teamID != nil && !prog.isEmpty && Self.extractCodesignTeamID(for: prog) == app.teamID)
 
                 guard progMatchesApp || idMatches || teamMatches else { continue }
                 let fullURL = URL(fileURLWithPath: fullPath)
                 let exp = HumanKnowledgeBase.explain(url: fullURL)
                 let exact = progMatchesApp || idMatches
-                list.append(CleanupCandidate(
+                appendUnique(CleanupCandidate(
                     url: fullURL,
                     physicalBytes: PhysicalFileInspector.physicalAllocatedBytes(for: fullURL).bytes,
-                    requiresAdmin: pDir.hasPrefix("/Library/"),
+                    requiresAdmin: pDir.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: fullPath),
                     confidence: exact ? .safeExact : .reviewSuggested,
                     isSelected: exact,
                     module: .deepUninstaller,
@@ -202,14 +401,39 @@ public final class DeepUninstallerService {
             }
         }
 
-        // Supplement with SQLite-indexed `.pkg` BOM receipt paths
-        let pkgPaths = await DatabaseActor.shared.queryPkgFiles(matchingPkgPrefix: app.bundleID, limit: 80)
-        let existingSet = Set(list.map { $0.url.path })
-        for pkgPath in pkgPaths where !existingSet.contains(pkgPath) && FileManager.default.fileExists(atPath: pkgPath) {
-            if SafeTrashEngine.shared.isProtectedSystemPath(pkgPath) { continue }
+        if let helpers = try? FileManager.default.contentsOfDirectory(atPath: "/Library/PrivilegedHelperTools") {
+            for helper in helpers where !helper.hasPrefix("com.apple.") {
+                let hLower = helper.lowercased()
+                let helperPath = "/Library/PrivilegedHelperTools/\(helper)"
+                let idMatches = allKnownIDsLower.contains { hLower.hasPrefix($0) }
+                let teamMatches = (!otherSameVendorAppExists && app.teamID != nil && Self.extractCodesignTeamID(for: helperPath) == app.teamID)
+                guard idMatches || teamMatches else { continue }
+
+                let hURL = URL(fileURLWithPath: helperPath)
+                appendUnique(CleanupCandidate(
+                    url: hURL,
+                    physicalBytes: PhysicalFileInspector.physicalAllocatedBytes(for: hURL).bytes,
+                    requiresAdmin: true,
+                    confidence: idMatches ? .safeExact : .reviewSuggested,
+                    isSelected: idMatches,
+                    module: .deepUninstaller,
+                    categoryKey: "Privileged Helper Tool",
+                    hostAppName: app.name,
+                    hostAppPath: app.appURL.path,
+                    vendorAliases: [app.bundleID, helper],
+                    humanTitle: L.tr("特权后台驻留助手 (\(helper))", "特權背景駐留助手 (\(helper))", "Privileged Helper (\(helper))"),
+                    humanDescription: L.tr("软件安装到 /Library/PrivilegedHelperTools 的 root 特权组件", "軟體安裝到 /Library/PrivilegedHelperTools 的 root 特權元件", "Root helper binary installed in /Library/PrivilegedHelperTools"),
+                    hoverImpactNote: L.tr("卸载软件时一并移入废纸篓可防止残留 root 助手继续常驻。", "解除安裝軟體時一併移入垃圾桶可防止殘留 root 助手繼續常駐。", "Move to Trash alongside the app so no root helper lingers.")
+                ))
+            }
+        }
+
+        // 4. Supplement with SQLite-indexed `.pkg` BOM receipt paths
+        let pkgPaths = await DatabaseActor.shared.queryPkgFiles(matchingPkgPrefix: app.bundleID, limit: 100)
+        for pkgPath in pkgPaths where FileManager.default.fileExists(atPath: pkgPath) {
             let url = URL(fileURLWithPath: pkgPath)
             let exp = HumanKnowledgeBase.explain(url: url)
-            list.append(CleanupCandidate(
+            appendUnique(CleanupCandidate(
                 url: url,
                 physicalBytes: PhysicalFileInspector.directoryPhysicalBytes(at: url, maxEntries: 5_000),
                 requiresAdmin: !FileManager.default.isDeletableFile(atPath: pkgPath),
@@ -229,12 +453,20 @@ public final class DeepUninstallerService {
         return list
     }
 
-    /// Standalone "Orphaned Leftovers (Remaining Files)" view: finds `~/Library` containers/caches/plists whose host `.app` no longer exists!
+    /// Full-Spectrum Orphaned Leftovers Scanner across BOTH `~/Library` AND `/Library`!
     public func scanOrphanedLeftovers(reporter: JobProgressReporter? = nil) async -> [CleanupCandidate] {
         let installed = await discoverInstalledApps(reporter: reporter)
         if reporter?.isCancelled == true { return [] }
-        reporter?.report(0.75, LocalizationManager.shared.tr("正在交叉反查 ~/Library 孤立无主残留...", "正在交叉反查 ~/Library 孤立無主殘留...", "Cross-checking ~/Library for orphaned leftovers..."), force: true)
-        let activeBIDs = Set(installed.map { $0.bundleID.lowercased() })
+        reporter?.report(0.75, LocalizationManager.shared.tr("正在深度反查 ~/Library 与 /Library 全部孤立无主残留...", "正在深度反查 ~/Library 與 /Library 全部孤立無主殘留...", "Deep-scanning ~/Library & /Library for orphaned leftovers..."), force: true)
+
+        var activeBIDs = Set<String>()
+        for app in installed {
+            activeBIDs.insert(app.bundleID.lowercased())
+            for sub in app.embeddedSubBundleIDs {
+                activeBIDs.insert(sub.lowercased())
+            }
+        }
+
         let L = LocalizationManager.shared
         let homeLib = "\(NSHomeDirectory())/Library"
 
@@ -244,28 +476,50 @@ public final class DeepUninstallerService {
                 ("\(homeLib)/Containers", .safeExact),
                 ("\(homeLib)/Saved Application State", .safeExact),
                 ("\(homeLib)/Caches", .safeExact),
-                ("\(homeLib)/LaunchAgents", .reviewSuggested)
+                ("\(homeLib)/HTTPStorages", .safeExact),
+                ("\(homeLib)/WebKit", .safeExact),
+                ("\(homeLib)/Logs", .safeExact),
+                ("\(homeLib)/Preferences", .reviewSuggested),
+                ("\(homeLib)/Application Support", .reviewSuggested),
+                ("\(homeLib)/LaunchAgents", .reviewSuggested),
+                ("/Library/Caches", .safeExact),
+                ("/Library/Logs", .safeExact),
+                ("/Library/Preferences", .reviewSuggested),
+                ("/Library/LaunchAgents", .reviewSuggested),
+                ("/Library/LaunchDaemons", .reviewSuggested),
+                ("/Library/PrivilegedHelperTools", .reviewSuggested)
             ]
 
             for (dir, defaultTier) in scanTargets {
                 guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
                 for entry in entries {
                     let lower = entry.lowercased()
-                    if lower.hasPrefix("com.apple.") || lower.contains("maclimpar") || lower.contains("homebrew") { continue }
+                    if lower.hasPrefix("com.apple.") || lower.hasPrefix("org.maclimpar") || lower.contains("maclimpar") || lower.contains("homebrew") {
+                        continue
+                    }
 
                     let stripped = lower
                         .replacingOccurrences(of: ".savedstate", with: "")
+                        .replacingOccurrences(of: ".binarycookies", with: "")
                         .replacingOccurrences(of: ".plist", with: "")
                     let parts = stripped.split(separator: ".")
                     guard parts.count >= 3 else { continue }
 
+                    let fullPath = "\(dir)/\(entry)"
+                    if SafeTrashEngine.shared.isProtectedSystemPath(fullPath) { continue }
+                    if AntiResurrectionStore.isMacLimparTombstoneFile(path: fullPath) { continue }
+
                     let hasHost = activeBIDs.contains { bid in
-                        stripped == bid || stripped.hasPrefix(bid + ".") || bid.hasPrefix(stripped + ".")
+                        if stripped == bid || stripped.hasPrefix(bid + ".") || bid.hasPrefix(stripped + ".") {
+                            return true
+                        }
+                        let bParts = bid.split(separator: ".")
+                        return bParts.count >= 3 && parts.prefix(3) == bParts.prefix(3)
                     }
                     if hasHost { continue }
 
-                    let fullPath = "\(dir)/\(entry)"
-                    if dir.hasSuffix("LaunchAgents"), let dict = NSDictionary(contentsOfFile: fullPath) {
+                    if (dir.hasSuffix("LaunchAgents") || dir.hasSuffix("LaunchDaemons")),
+                       let dict = NSDictionary(contentsOfFile: fullPath) {
                         let prog = (dict["Program"] as? String) ?? ((dict["ProgramArguments"] as? [String])?.first ?? "")
                         if !prog.isEmpty && FileManager.default.fileExists(atPath: prog) {
                             continue
@@ -274,19 +528,24 @@ public final class DeepUninstallerService {
 
                     let url = URL(fileURLWithPath: fullPath)
                     let bytes = PhysicalFileInspector.directoryPhysicalBytes(at: url, maxEntries: 8_000)
-                    if bytes == 0 && !dir.hasSuffix("LaunchAgents") { continue }
+                    if bytes == 0 && !dir.contains("Launch") && !dir.contains("Preferences") && !dir.contains("PrivilegedHelperTools") {
+                        continue
+                    }
 
                     let exp = HumanKnowledgeBase.explain(url: url, L: L)
+                    let needsAdmin = dir.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: fullPath)
                     orphans.append(CleanupCandidate(
                         url: url,
-                        physicalBytes: bytes,
+                        physicalBytes: max(bytes, 512),
+                        requiresAdmin: needsAdmin,
                         confidence: defaultTier,
+                        isSelected: (defaultTier == .safeExact && !needsAdmin),
                         module: .deepUninstaller,
                         categoryKey: "Orphaned Leftovers",
                         hostAppName: exp.hostAppHint ?? stripped,
                         vendorAliases: exp.aliases + [stripped, "orphan", "残留", "殘留"],
                         humanTitle: L.tr("[无主残留] \(exp.title)", "[無主殘留] \(exp.title)", "[Orphaned] \(exp.title)"),
-                        humanDescription: L.tr("未在系统中找到对应的已安装宿主应用 (\(stripped))，疑似旧软件卸载残留。", "未在系統中找到對應的已安裝宿主應用 (\(stripped))，疑似舊軟體解除安裝殘留。", "No matching installed host app found for \(stripped); leftover from a removed app."),
+                        humanDescription: L.tr("宿主主程序已不在本机 (\(stripped))，属卸载遗留项。", "宿主主程式已不在本機 (\(stripped))，屬解除安裝遺留項。", "Host app no longer installed (\(stripped)); leftover artifact."),
                         hoverImpactNote: exp.hoverImpact
                     ))
                 }
@@ -296,17 +555,40 @@ public final class DeepUninstallerService {
     }
 
     public static func extractCodesignTeamID(for binaryOrBundlePath: String) -> String? {
-        guard FileManager.default.fileExists(atPath: binaryOrBundlePath) else { return nil }
+        extractCodesignMeta(for: binaryOrBundlePath).teamID
+    }
+
+    public static func extractCodesignMeta(for binaryOrBundlePath: String) -> CodesignIdentityMeta {
+        guard FileManager.default.fileExists(atPath: binaryOrBundlePath) else {
+            return CodesignIdentityMeta(teamID: nil, vendorOrgName: nil)
+        }
         guard let text = SafeSubprocessRunner.run(
             executable: "/usr/bin/codesign",
-            arguments: ["-dv", binaryOrBundlePath],
-            timeoutSeconds: 1.5,
+            arguments: ["-dvv", binaryOrBundlePath],
+            timeoutSeconds: 1.8,
             captureStderr: true
-        ) else { return nil }
-        for line in text.components(separatedBy: .newlines) where line.hasPrefix("TeamIdentifier=") {
-            let val = line.replacingOccurrences(of: "TeamIdentifier=", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return (val == "not set" || val.isEmpty) ? nil : val
+        ) else {
+            return CodesignIdentityMeta(teamID: nil, vendorOrgName: nil)
         }
-        return nil
+
+        var team: String? = nil
+        var org: String? = nil
+        for line in text.components(separatedBy: .newlines) {
+            if line.hasPrefix("TeamIdentifier=") {
+                let val = line.replacingOccurrences(of: "TeamIdentifier=", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if val != "not set" && !val.isEmpty {
+                    team = val
+                }
+            } else if org == nil && line.hasPrefix("Authority=Developer ID Application:") {
+                var raw = line.replacingOccurrences(of: "Authority=Developer ID Application:", with: "").trimmingCharacters(in: .whitespaces)
+                if let parenRange = raw.range(of: " (", options: .backwards) {
+                    raw = String(raw[..<parenRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                }
+                if !raw.isEmpty {
+                    org = raw
+                }
+            }
+        }
+        return CodesignIdentityMeta(teamID: team, vendorOrgName: org)
     }
 }
