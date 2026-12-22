@@ -6,6 +6,12 @@ import DeepUninstaller
 import StartupManager
 import DiskAndSecurity
 
+public enum AppCartCheckState {
+    case none
+    case partial
+    case full
+}
+
 @MainActor
 public final class AppState: ObservableObject {
     public static let shared = AppState()
@@ -14,6 +20,10 @@ public final class AppState: ObservableObject {
     @Published public var showRightMissionControl: Bool = true
     @Published public var globalSearchText: String = ""
     @Published public var showSelectedOnly: Bool = false
+
+    /// Expandable Shopping Cart ("待清理購物車") Drawer state
+    @Published public var showTrashCartDrawer: Bool = false
+    @Published public var cartModuleFilter: ModuleIdentifier? = nil
 
     @Published public private(set) var hoveredTitle: String = ""
     @Published public private(set) var hoveredDetail: String = ""
@@ -33,8 +43,7 @@ public final class AppState: ObservableObject {
 
     private init() {}
 
-    /// Automatically loads persisted scan results, startup/TCC snapshots, installed apps & checkup history on launch
-    /// so NO page is blank when reopening MacLimpar!
+    /// Automatically loads persisted scan results, startup/TCC snapshots, installed apps & checkup history on launch.
     public func hydrateAllPersistedStateOnLaunch() async {
         guard !hasHydratedFromSQLite else { return }
         hasHydratedFromSQLite = true
@@ -74,11 +83,17 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// Commits a module's fresh scan results to SQLite, annotates per-item `🆕 新增` / `📈 +XX MB` delta badges,
-    /// updates `moduleScanMetas`, and refreshes `previewPool`.
+    /// Commits a module's fresh scan results to SQLite while preserving any user-checked multi-app uninstall cart items.
     public func commitModuleScanResults(_ newItems: [CleanupCandidate], for module: ModuleIdentifier) async {
         let outcome = await DatabaseActor.shared.persistModuleScanAndComputeDelta(module: module, freshItems: newItems)
-        previewPool.removeAll { $0.module == module }
+        if module == .deepUninstaller {
+            // Preserve checked explicit app-uninstall items when orphan scan refreshes
+            previewPool.removeAll {
+                $0.module == .deepUninstaller && ($0.categoryKey == "Orphaned Leftovers" || !$0.isSelected)
+            }
+        } else {
+            previewPool.removeAll { $0.module == module }
+        }
         let existingPaths = Set(previewPool.map { $0.url.path })
         for item in outcome.annotatedItems where !existingPaths.contains(item.url.path) {
             previewPool.append(item)
@@ -96,6 +111,76 @@ public final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Unified Shopping Cart ("待清理購物車") Operations
+
+    /// Stages an app's associated files into the right-hand inspector WITHOUT wiping out previously checked apps in the Shopping Cart!
+    public func stageAppUninstallPlanPreservingCart(_ plan: [CleanupCandidate], autoCheckExactItems: Bool) {
+        let incomingPaths = Set(plan.map { $0.url.path })
+        // Remove only UNCHECKED non-orphan items from previously viewed apps so checked cart items remain intact
+        previewPool.removeAll { item in
+            item.module == .deepUninstaller &&
+            item.categoryKey != "Orphaned Leftovers" &&
+            !item.isSelected &&
+            !incomingPaths.contains(item.url.path)
+        }
+
+        let existingMap = Dictionary(uniqueKeysWithValues: previewPool.enumerated().map { ($0.element.url.path, $0.offset) })
+        for raw in plan {
+            if let idx = existingMap[raw.url.path] {
+                if autoCheckExactItems && raw.confidence == .safeExact && !raw.isAPFSClone {
+                    previewPool[idx].isSelected = true
+                }
+            } else {
+                var copy = raw
+                if !autoCheckExactItems {
+                    copy.isSelected = false
+                }
+                previewPool.append(copy)
+            }
+        }
+    }
+
+    public func appCartCheckState(appPath: String) -> AppCartCheckState {
+        let related = previewPool.filter {
+            $0.module == .deepUninstaller && ($0.hostAppPath == appPath || $0.url.path == appPath)
+        }
+        let checked = related.filter { $0.isSelected }
+        if checked.isEmpty { return .none }
+        let mainChecked = checked.contains { $0.url.path == appPath }
+        let exactTotal = related.filter { $0.confidence == .safeExact }.count
+        if mainChecked && checked.count >= max(1, exactTotal) {
+            return .full
+        }
+        return .partial
+    }
+
+    public func uncheckAppFromCart(appPath: String) {
+        for idx in previewPool.indices {
+            if previewPool[idx].module == .deepUninstaller &&
+               (previewPool[idx].hostAppPath == appPath || previewPool[idx].url.path == appPath) {
+                previewPool[idx].isSelected = false
+            }
+        }
+    }
+
+    /// Returns true if `path` is currently present and checked in the global Cleanup Cart.
+    public func isPathSelectedInCart(_ path: String) -> Bool {
+        return previewPool.contains { $0.url.path == path && $0.isSelected }
+    }
+
+    /// Unified checkbox toggle for items discovered outside `previewPool` (Startup plists, SimHash docs, Vision photos).
+    public func togglePathInCart(buildingCandidate makeCandidate: () -> CleanupCandidate) {
+        let probe = makeCandidate()
+        let path = probe.url.path
+        if let idx = previewPool.firstIndex(where: { $0.url.path == path }) {
+            previewPool[idx].isSelected.toggle()
+        } else {
+            var inserted = probe
+            inserted.isSelected = true
+            previewPool.append(inserted)
+        }
+    }
+
     public func toggleCandidate(_ id: UUID) {
         guard let idx = previewPool.firstIndex(where: { $0.id == id }) else { return }
         previewPool[idx].isSelected.toggle()
@@ -108,8 +193,36 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Unchecks every item in the Shopping Cart without deleting the scanned lists from view.
+    public func clearCartSelection() {
+        for idx in previewPool.indices where previewPool[idx].isSelected {
+            previewPool[idx].isSelected = false
+        }
+        showTrashCartDrawer = false
+        cartModuleFilter = nil
+    }
+
+    public func uncheckModuleInCart(_ module: ModuleIdentifier) {
+        for idx in previewPool.indices where previewPool[idx].module == module && previewPool[idx].isSelected {
+            previewPool[idx].isSelected = false
+        }
+    }
+
     public var selectedCandidates: [CleanupCandidate] {
         previewPool.filter { $0.isSelected }
+    }
+
+    public var selectedCartModuleBreakdown: [(module: ModuleIdentifier, count: Int, bytes: Int64)] {
+        let grouped = Dictionary(grouping: selectedCandidates, by: { $0.module })
+        let order: [ModuleIdentifier] = [.moleCleaner, .deepUninstaller, .startupAndBg, .dedupAndSimilar, .diskAnalyzer, .clamAVScanner]
+        var result: [(module: ModuleIdentifier, count: Int, bytes: Int64)] = []
+        for mod in order {
+            if let items = grouped[mod], !items.isEmpty {
+                let b = items.filter { !$0.isAPFSClone }.reduce(Int64(0)) { $0 + $1.physicalBytes }
+                result.append((mod, items.count, b))
+            }
+        }
+        return result
     }
 
     public var estimatedReclaimableBytes: Int64 {
@@ -124,7 +237,7 @@ public final class AppState: ObservableObject {
         previewPool.filter { $0.module == mod }.count
     }
 
-    /// 1-Click Beginner Smart Health Checkup: queues 4 non-destructive background scans & records Checkup History + Delta!
+    /// 1-Click Beginner Smart Health Checkup
     public func runOneClickSmartCheckup() {
         let L = LocalizationManager.shared
         let tc = BackgroundTaskCenter.shared
@@ -136,7 +249,6 @@ public final class AppState: ObservableObject {
             "scan.downloads_installers"
         ]
 
-        // Pillar 1: System & Developer Caches
         tc.enqueue(
             key: "scan.mole_caches",
             module: .moleCleaner,
@@ -152,7 +264,6 @@ public final class AppState: ObservableObject {
             return L.tr("发现 \(found.count) 项缓存 (\(total))", "發現 \(found.count) 項快取 (\(total))", "Found \(found.count) caches (\(total))")
         }
 
-        // Pillar 2: Orphaned App Leftovers
         tc.enqueue(
             key: "scan.orphans",
             module: .deepUninstaller,
@@ -168,7 +279,6 @@ public final class AppState: ObservableObject {
             return L.tr("发现 \(orphans.count) 项无主残留 (\(total))", "發現 \(orphans.count) 項無主殘留 (\(total))", "Found \(orphans.count) orphans (\(total))")
         }
 
-        // Pillar 3: Stealth Startup, KeepAlive & System Protection Override Audit
         tc.enqueue(
             key: "scan.startup_bg",
             module: .startupAndBg,
@@ -184,7 +294,6 @@ public final class AppState: ObservableObject {
             return L.tr("检出 \(count) 项自启 · \(riskCount) 项越权/幽灵关注项", "檢出 \(count) 項自啟 · \(riskCount) 項越權/幽靈關注項", "\(count) startups · \(riskCount) override/ghost alerts")
         }
 
-        // Pillar 4: Idle DMG / PKG Installers in Downloads
         tc.enqueue(
             key: "scan.downloads_installers",
             module: .diskAnalyzer,
@@ -242,8 +351,9 @@ public final class AppState: ObservableObject {
         let toTrash = selectedCandidates
         guard !toTrash.isEmpty, !isBusy else { return }
         isBusy = true
+        showTrashCartDrawer = false
         let L = LocalizationManager.shared
-        statusBanner = L.tr("正在安全移入系统废纸篓（如有防删自保锁将自动解除）...", "正在安全移入系統垃圾桶（如有防刪自保鎖將自動解除）...", "Moving selected items safely to macOS Trash...")
+        statusBanner = L.tr("正在安全移入系统废纸篓...", "正在安全移入系統垃圾桶...", "Moving checked cart items safely to macOS Trash...")
         defer { isBusy = false }
 
         let result = await SafeTrashEngine.shared.moveCandidatesToTrash(toTrash)
@@ -251,25 +361,27 @@ public final class AppState: ObservableObject {
         previewPool.removeAll { trashedSet.contains($0.url.path) }
         if !trashedSet.isEmpty {
             moduleScanMetas = await DatabaseActor.shared.removeTrashedPathsFromPersistence(trashedSet)
+            // Also prune uninstalled .app bundles from DeepUninstallerViewModel.apps immediately!
+            DeepUninstallerViewModel.shared.apps.removeAll { trashedSet.contains($0.appURL.path) }
         }
         await refreshTrashHistory()
 
         let sizeStr = ByteCountFormatter.string(fromByteCount: result.freedBytes, countStyle: .file)
         let unlockNote = result.unlockedImmutableCount > 0
-            ? L.tr("（含自动破除 \(result.unlockedImmutableCount) 项防删自保锁）", "（含自動破除 \(result.unlockedImmutableCount) 項防刪自保鎖）", " (auto-unlocked \(result.unlockedImmutableCount) immutable self-locks)")
+            ? L.tr("（自动破除 \(result.unlockedImmutableCount) 项防删锁）", "（自動破除 \(result.unlockedImmutableCount) 項防刪鎖）", " (auto-unlocked \(result.unlockedImmutableCount) locks)")
             : ""
 
         if result.failures.isEmpty {
             statusBanner = L.tr(
-                "已安全移入废纸篓 \(result.movedCount) 项\(unlockNote)（预计释放 \(sizeStr)），可在废纸篓或【还原账本】随时恢复。",
-                "已安全移入垃圾桶 \(result.movedCount) 項\(unlockNote)（預計釋放 \(sizeStr)），可在垃圾桶或【還原帳本】隨時恢復。",
-                "Moved \(result.movedCount) items to Trash\(unlockNote) (\(sizeStr) reclaimable). Restorable anytime."
+                "已安全移入废纸篓 \(result.movedCount) 项\(unlockNote)（释放 \(sizeStr)），可在废纸篓或【还原账本】随时恢复。",
+                "已安全移入垃圾桶 \(result.movedCount) 項\(unlockNote)（釋放 \(sizeStr)），可在垃圾桶或【還原帳本】隨時恢復。",
+                "Moved \(result.movedCount) items to Trash\(unlockNote) (\(sizeStr) freed). Restorable anytime."
             )
         } else {
             statusBanner = L.tr(
-                "已移入废纸篓 \(result.movedCount) 项\(unlockNote)，跳过 \(result.failures.count) 项受保护或取消授权的路径。",
-                "已移入垃圾桶 \(result.movedCount) 項\(unlockNote)，跳過 \(result.failures.count) 項受保護或取消授權的路徑。",
-                "Moved \(result.movedCount) items to Trash\(unlockNote); \(result.failures.count) items skipped."
+                "已移入废纸篓 \(result.movedCount) 项\(unlockNote)，跳过 \(result.failures.count) 项受保护或取消授权路径。",
+                "已移入垃圾桶 \(result.movedCount) 項\(unlockNote)，跳過 \(result.failures.count) 項受保護或取消授權路徑。",
+                "Moved \(result.movedCount) items to Trash\(unlockNote); \(result.failures.count) skipped."
             )
         }
     }

@@ -668,3 +668,59 @@ public struct HumanCandidateRow: View {
         }
     }
 }
+
+
+// MARK: - Mouse-Wheel Safe Vertical Scroll Container (Eliminates NSTableView / Nested ScrollView Dead Zones)
+public struct WheelFriendlyScrollList<Content: View>: View {
+    public var spacing: CGFloat
+    public let content: Content
+
+    public init(spacing: CGFloat = 6, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: spacing) {
+                content
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(NSColor.controlBackgroundColor).opacity(0.76))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
+
+public extension ModuleIdentifier {
+    func cartCategoryTitle(_ L: LocalizationManager) -> String {
+        switch self {
+        case .smartCheckup:
+            return L.tr("全景体检", "全景體檢", "Checkup")
+        case .moleCleaner:
+            return L.tr("系统与开发缓存", "系統與開發快取", "Caches")
+        case .deepUninstaller:
+            return L.tr("应用卸载与残留", "應用解除安裝與殘留", "Uninstaller")
+        case .startupAndBg:
+            return L.tr("开机自启配置", "開機自啟設定檔", "Startup Plists")
+        case .dedupAndSimilar:
+            return L.tr("重复与近似文件", "重複與近似檔案", "Duplicates")
+        case .docSnapshots:
+            return L.tr("文档快照", "文件快照", "Snapshots")
+        case .diskAnalyzer:
+            return L.tr("大文件与安装包", "大檔案與安裝檔", "Disk & Installers")
+        case .clamAVScanner:
+            return L.tr("特征扫描", "特徵掃描", "Security")
+        case .settings:
+            return L.tr("设置", "設定", "Settings")
+        }
+    }
+}

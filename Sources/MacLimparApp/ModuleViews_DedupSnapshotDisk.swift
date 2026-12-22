@@ -29,13 +29,21 @@ public struct DedupAndSimHashView: View {
 
     private var reclaimableDuplicates: [CleanupCandidate] {
         appState.previewPool.filter {
-            $0.module == .dedupAndSimilar && !$0.isAPFSClone && $0.matchesSearch(appState.globalSearchText)
+            $0.module == .dedupAndSimilar &&
+            !$0.isAPFSClone &&
+            $0.categoryKey != "Near-Duplicate Document" &&
+            $0.categoryKey != "Similar Photo" &&
+            (!appState.showSelectedOnly || $0.isSelected) &&
+            $0.matchesSearch(appState.globalSearchText)
         }
     }
 
     private var apfsCloneDuplicates: [CleanupCandidate] {
         appState.previewPool.filter {
-            $0.module == .dedupAndSimilar && $0.isAPFSClone && $0.matchesSearch(appState.globalSearchText)
+            $0.module == .dedupAndSimilar &&
+            $0.isAPFSClone &&
+            (!appState.showSelectedOnly || $0.isSelected) &&
+            $0.matchesSearch(appState.globalSearchText)
         }
     }
 
@@ -45,13 +53,13 @@ public struct DedupAndSimHashView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L.tr("精确去重与近似文档/相似照片聚簇", "精確去重與近似文件/相似照片聚簇", "Exact Deduplication & Near-Duplicate Grouping"))
                         .font(.title2.bold())
-                    Text(L.tr("支持切页后台扫描与结果持久化；自动跳过硬链接、iCloud 占位与包黑盒，APFS 共享块单独分栏且默认不勾选。",
-                              "支援切頁背景掃描與結果持久化；自動跳過硬連結、iCloud 佔位與套件黑盒，APFS 共享區塊單獨分欄且預設不勾選。",
-                              "Runs in background queue with persisted results; skips hardlinks & package bundles, isolating APFS clones unchecked."))
+                    Text(L.tr("所有重复项、近似草稿与连拍照片统一通过左侧打勾汇入底部待清理购物车；APFS 共享块单独分栏且默认不勾选。",
+                              "所有重複項、近似草稿與連拍照片統一透過左側打勾匯入底部待清理購物車；APFS 共享區塊單獨分欄且預設不勾選。",
+                              "Check any duplicate, revised draft, or burst photo on the left to stage it in your Cleanup Cart below."))
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
-                Button(L.tr("添加目录...", "新增目錄...", "Add Folder...")) {
+                Button(L.tr("添加目录", "新增目錄", "Add Folder")) {
                     let panel = NSOpenPanel()
                     panel.canChooseDirectories = true
                     panel.canChooseFiles = false
@@ -63,7 +71,7 @@ public struct DedupAndSimHashView: View {
                 Button {
                     enqueueSelectedDedupJob()
                 } label: {
-                    Label(isJobActive ? L.tr("后台排队/扫描中...", "背景排隊/掃描中...", "Running in BG...") : L.tr("后台扫描当前分类", "背景掃描目前分類", "Scan Current Tab"), systemImage: "doc.on.doc")
+                    Label(isJobActive ? L.tr("扫描中...", "掃描中...", "Scanning...") : L.tr("扫描当前分类", "掃描目前分類", "Scan Tab"), systemImage: "doc.on.doc")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(isJobActive)
@@ -72,107 +80,177 @@ public struct DedupAndSimHashView: View {
             ModuleInlineProgressBanner(module: .dedupAndSimilar)
             ModuleScanHistoryBar(module: .dedupAndSimilar)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(vm.targetFolders, id: \.path) { folder in
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder.fill").foregroundColor(MacLimparTheme.azulejoBlue)
-                            Text(folder.path).font(.caption)
-                            Button {
-                                vm.targetFolders.removeAll { $0 == folder }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
-                            }
-                            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                ForEach(vm.targetFolders, id: \.path) { folder in
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.fill").foregroundColor(MacLimparTheme.azulejoBlue)
+                        Text(folder.path).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Button {
+                            vm.targetFolders.removeAll { $0 == folder }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                         }
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(MacLimparTheme.azulejoBlue.opacity(0.10)).clipShape(Capsule())
+                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(MacLimparTheme.azulejoBlue.opacity(0.10)).clipShape(Capsule())
                 }
+                Spacer()
             }
 
             Picker("", selection: $vm.modeTab) {
-                Text(L.tr("精确重复 (\(reclaimableDuplicates.count))", "精確重複 (\(reclaimableDuplicates.count))", "Exact Duplicates (\(reclaimableDuplicates.count))")).tag(0)
+                Text(L.tr("精确重复 (\(reclaimableDuplicates.count))", "精確重複 (\(reclaimableDuplicates.count))", "Exact (\(reclaimableDuplicates.count))")).tag(0)
                 Text(L.tr("⚡ APFS 共享块 (\(apfsCloneDuplicates.count))", "⚡ APFS 共享區塊 (\(apfsCloneDuplicates.count))", "⚡ APFS Clones (\(apfsCloneDuplicates.count))")).tag(1)
-                Text(L.tr("近似文档 SimHash (\(vm.nearDocClusters.count))", "近似文件 SimHash (\(vm.nearDocClusters.count))", "Similar Docs (\(vm.nearDocClusters.count))")).tag(2)
-                Text(L.tr("相似照片 Vision (\(vm.photoClusters.count))", "相似照片 Vision (\(vm.photoClusters.count))", "Similar Photos (\(vm.photoClusters.count))")).tag(3)
+                Text(L.tr("近似文档 (\(vm.nearDocClusters.count))", "近似文件 (\(vm.nearDocClusters.count))", "Similar Docs (\(vm.nearDocClusters.count))")).tag(2)
+                Text(L.tr("相似照片 (\(vm.photoClusters.count))", "相似照片 (\(vm.photoClusters.count))", "Similar Photos (\(vm.photoClusters.count))")).tag(3)
             }
             .pickerStyle(.segmented)
 
             UniversalSearchHeader(placeholder: L.tr("搜索重复文件名、新增或所在文件夹路径...", "搜尋重複檔名、新增或所在資料夾路徑...", "Search duplicate filename, new, or folder path..."))
 
             if vm.modeTab == 0 {
-                List(reclaimableDuplicates) { item in
-                    HumanCandidateRow(item: item) { appState.toggleCandidate(item.id) }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else if vm.modeTab == 1 {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L.tr("以下文件属于 APFS 克隆共享块（如访达 Cmd+D 复制产生）。删除不额外增加可用物理空间，因此单独归拢在此且默认全部不勾选。",
-                              "以下檔案屬於 APFS 複製共享區塊（如 Finder Cmd+D 複製產生）。刪除不額外增加可用物理空間，因此單獨歸攏在此且預設全部不勾選。",
-                              "These files share APFS extents with their kept original. Trashing does not free extra disk space, so they stay here unchecked."))
-                        .font(.caption).foregroundColor(MacLimparTheme.azulejoBlue)
-                    List(apfsCloneDuplicates) { item in
+                WheelFriendlyScrollList {
+                    ForEach(reclaimableDuplicates) { item in
                         HumanCandidateRow(item: item) { appState.toggleCandidate(item.id) }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            } else if vm.modeTab == 1 {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L.tr("以下文件属于 APFS 克隆共享块（如访达 Cmd+D 复制产生）。删除不额外释放物理空间，因此默认全部不勾选。",
+                              "以下檔案屬於 APFS 複製共享區塊（如 Finder Cmd+D 複製產生）。刪除不額外釋放物理空間，因此預設全部不勾選。",
+                              "These files share APFS extents with their kept original. Trashing does not free extra disk space, so they default to unchecked."))
+                        .font(.caption).foregroundColor(MacLimparTheme.azulejoBlue)
+                    WheelFriendlyScrollList {
+                        ForEach(apfsCloneDuplicates) { item in
+                            HumanCandidateRow(item: item) { appState.toggleCandidate(item.id) }
+                        }
+                    }
                 }
             } else if vm.modeTab == 2 {
-                List(vm.nearDocClusters) { cluster in
-                    Section(L.tr("近似文档组：\(cluster.normalizedBaseName)（SimHash 汉明距离 ≤ \(cluster.maxHammingDistance)）",
-                                 "近似文件組：\(cluster.normalizedBaseName)（SimHash 漢明距離 ≤ \(cluster.maxHammingDistance)）",
-                                 "Near-Duplicate Docs: \(cluster.normalizedBaseName) (Hamming ≤ \(cluster.maxHammingDistance))")) {
-                        ForEach(cluster.files, id: \.path) { fileURL in
-                            HStack {
-                                RealFileIconView(path: fileURL.path, size: 24)
-                                VStack(alignment: .leading) {
-                                    Text(fileURL.lastPathComponent).font(.subheadline.weight(.medium))
-                                    Text(fileURL.path).font(.caption2.monospaced()).foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                Button(L.tr("加入废纸篓预览", "加入垃圾桶預覽", "Stage Trash")) {
-                                    let sz = PhysicalFileInspector.physicalAllocatedBytes(for: fileURL).bytes
-                                    appState.mergeIntoPreviewPool([CleanupCandidate(
-                                        url: fileURL, physicalBytes: sz, confidence: .reviewSuggested, isSelected: true,
-                                        module: .dedupAndSimilar, categoryKey: "Near-Duplicate Document",
-                                        humanTitle: fileURL.lastPathComponent,
-                                        humanDescription: L.tr("与同组文档文本高度近似（如 v1/v2/最终版修订稿）", "與同組文件文字高度近似（如 v1/v2/最終版修訂稿）", "High text similarity via 64-bit SimHash"),
-                                        hoverImpactNote: L.tr("请确认已保留最新定稿后再将旧草稿移入废纸篓。", "請確認已保留最新定稿後再將舊草稿移入垃圾桶。", "Verify you kept your final revision before trashing older drafts.")
-                                    )])
-                                }
+                WheelFriendlyScrollList(spacing: 10) {
+                    ForEach(vm.nearDocClusters) { cluster in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L.tr("近似文档组：\(cluster.normalizedBaseName)（SimHash 汉明距离 ≤ \(cluster.maxHammingDistance)）",
+                                      "近似文件組：\(cluster.normalizedBaseName)（SimHash 漢明距離 ≤ \(cluster.maxHammingDistance)）",
+                                      "Near-Duplicate Docs: \(cluster.normalizedBaseName) (Hamming ≤ \(cluster.maxHammingDistance))"))
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 8)
+
+                            ForEach(Array(cluster.files.enumerated()), id: \.element.path) { idx, fileURL in
+                                simHashOrPhotoCheckboxRow(
+                                    fileURL: fileURL,
+                                    isSuggestedKeep: idx == 0,
+                                    categoryKey: "Near-Duplicate Document",
+                                    desc: L.tr("与同组文档文本高度近似（如 v1/v2/最终版修订稿）", "與同組文件文字高度近似（如 v1/v2/最終版修訂稿）", "High text similarity via 64-bit SimHash")
+                                )
                             }
                         }
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.025)))
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                List(vm.photoClusters) { cluster in
-                    Section(L.tr("视觉相似照片组（特征距离 \(String(format: "%.2f", cluster.minDistance))）",
-                                 "視覺相似照片組（特徵距離 \(String(format: "%.2f", cluster.minDistance))）",
-                                 "Visually Similar Photos (Distance \(String(format: "%.2f", cluster.minDistance)))")) {
-                        ForEach(cluster.photos, id: \.path) { photoURL in
-                            HStack {
-                                RealFileIconView(path: photoURL.path, size: 26)
-                                Text(photoURL.path).font(.caption.monospaced())
-                                Spacer()
-                                Button(L.tr("加入废纸篓预览", "加入垃圾桶預覽", "Stage Trash")) {
-                                    let sz = PhysicalFileInspector.physicalAllocatedBytes(for: photoURL).bytes
-                                    appState.mergeIntoPreviewPool([CleanupCandidate(
-                                        url: photoURL, physicalBytes: sz, confidence: .reviewSuggested, isSelected: true,
-                                        module: .dedupAndSimilar, categoryKey: "Similar Photo",
-                                        humanTitle: photoURL.lastPathComponent,
-                                        humanDescription: L.tr("Apple Vision 识别出的连拍或构图相似图片", "Apple Vision 識別出的連拍或構圖相似圖片", "Visually similar photo detected by Apple Vision"),
-                                        hoverImpactNote: L.tr("移入废纸篓后仍可随时还原。", "移入垃圾桶後仍可隨時還原。", "Moves to Trash; restorable anytime.")
-                                    )])
-                                }
+                WheelFriendlyScrollList(spacing: 10) {
+                    ForEach(vm.photoClusters) { cluster in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L.tr("视觉相似照片组（特征距离 \(String(format: "%.2f", cluster.minDistance))）",
+                                      "視覺相似照片組（特徵距離 \(String(format: "%.2f", cluster.minDistance))）",
+                                      "Visually Similar Photos (Distance \(String(format: "%.2f", cluster.minDistance)))"))
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 8)
+
+                            ForEach(Array(cluster.photos.enumerated()), id: \.element.path) { idx, photoURL in
+                                simHashOrPhotoCheckboxRow(
+                                    fileURL: photoURL,
+                                    isSuggestedKeep: idx == 0,
+                                    categoryKey: "Similar Photo",
+                                    desc: L.tr("Apple Vision 识别出的连拍或构图相似图片", "Apple Vision 識別出的連拍或構圖相似圖片", "Visually similar photo detected by Apple Vision")
+                                )
                             }
                         }
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.025)))
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
         .padding(18)
+    }
+
+    private func simHashOrPhotoCheckboxRow(
+        fileURL: URL,
+        isSuggestedKeep: Bool,
+        categoryKey: String,
+        desc: String
+    ) -> some View {
+        let isChecked = appState.isPathSelectedInCart(fileURL.path)
+        let bytes = PhysicalFileInspector.physicalAllocatedBytes(for: fileURL).bytes
+
+        return HStack(spacing: 12) {
+            Button {
+                appState.togglePathInCart {
+                    CleanupCandidate(
+                        url: fileURL,
+                        physicalBytes: bytes,
+                        confidence: .reviewSuggested,
+                        isSelected: true,
+                        module: .dedupAndSimilar,
+                        categoryKey: categoryKey,
+                        humanTitle: fileURL.lastPathComponent,
+                        humanDescription: desc,
+                        hoverImpactNote: L.tr("请确认保留至少一份定稿/原图后再将多余副本移入废纸篓。", "請確認保留至少一份定稿/原圖後再將多餘副本移入垃圾桶。", "Keep at least one copy before trashing redundant revisions.")
+                    )
+                }
+            } label: {
+                Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundColor(isChecked ? MacLimparTheme.azulejoBlue : .secondary.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+
+            RealFileIconView(path: fileURL.path, size: 26)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(fileURL.lastPathComponent)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    if isSuggestedKeep {
+                        Text(L.tr("建议保留", "建議保留", "Keep"))
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .background(MacLimparTheme.emeraldSafe.opacity(0.15))
+                            .foregroundColor(MacLimparTheme.emeraldSafe)
+                            .clipShape(Capsule())
+                    }
+                }
+                Text(fileURL.path)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer()
+
+            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+            } label: {
+                Image(systemName: "arrow.up.forward.square")
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(L.tr("在访达中定位", "在 Finder 中定位", "Reveal in Finder"))
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(isChecked ? MacLimparTheme.azulejoBlue.opacity(0.09) : Color.clear)
+        )
     }
 
     private func enqueueSelectedDedupJob() {
@@ -255,12 +333,12 @@ public struct DocSnapshotView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
-                Toggle(L.tr("启用定点工作目录快照监听", "啟用定點工作目錄快照監聽", "Enable Work-Folder Watcher"), isOn: $service.isMonitoringEnabled)
+                Toggle(L.tr("启用监听", "啟用監聽", "Watch Folders"), isOn: $service.isMonitoringEnabled)
                     .toggleStyle(.switch)
             }
 
             HStack {
-                Button(L.tr("添加监听工作目录...", "新增監聽工作目錄...", "Add Work Folder...")) {
+                Button(L.tr("添加监听目录", "新增監聽目錄", "Add Folder")) {
                     let panel = NSOpenPanel()
                     panel.canChooseDirectories = true
                     panel.canChooseFiles = false
@@ -270,27 +348,32 @@ public struct DocSnapshotView: View {
                 }
                 ForEach(service.watchedFolders, id: \.self) { path in
                     HStack(spacing: 4) {
-                        Text(path).font(.caption)
+                        Text(path).font(.caption).lineLimit(1).truncationMode(.middle)
                         Button { service.removeWatchedFolder(path) } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(MacLimparTheme.azulejoBlue.opacity(0.12)).clipShape(Capsule())
                 }
+                Spacer()
             }
 
             HStack(spacing: 14) {
                 BentoCard(padding: 10) {
-                    List(service.snapshots) { snap in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(URL(fileURLWithPath: snap.filePath).lastPathComponent).font(.subheadline.bold())
-                            Text(snap.createdAt.formatted(date: .abbreviated, time: .standard) + " · SHA \(snap.sha256.prefix(8))")
-                                .font(.caption2.monospaced()).foregroundColor(.secondary)
-                            HStack {
-                                Button(L.tr("设为旧版 (A)", "設為舊版 (A)", "Set Older (A)")) { vm.olderSnap = snap }.font(.caption2)
-                                Button(L.tr("设为新版 (B)", "設為新版 (B)", "Set Newer (B)")) { vm.newerSnap = snap }.font(.caption2)
+                    WheelFriendlyScrollList {
+                        ForEach(service.snapshots) { snap in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(URL(fileURLWithPath: snap.filePath).lastPathComponent).font(.subheadline.bold())
+                                Text(snap.createdAt.formatted(date: .abbreviated, time: .standard) + " · SHA \(snap.sha256.prefix(8))")
+                                    .font(.caption2.monospaced()).foregroundColor(.secondary)
+                                HStack {
+                                    Button(L.tr("设为旧版 (A)", "設為舊版 (A)", "Set A")) { vm.olderSnap = snap }.font(.caption2)
+                                    Button(L.tr("设为新版 (B)", "設為新版 (B)", "Set B")) { vm.newerSnap = snap }.font(.caption2)
+                                }
                             }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
                         }
-                        .padding(.vertical, 3)
                     }
                 }
                 .frame(width: 310)
@@ -304,14 +387,17 @@ public struct DocSnapshotView: View {
 
                         if let a = vm.olderSnap, let b = vm.newerSnap {
                             let diffLines = DocSnapshotService.computeParagraphDiff(olderText: a.textExcerpt, newerText: b.textExcerpt)
-                            List(diffLines) { line in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text(line.kind == .removed ? "−" : (line.kind == .inserted ? "+" : " "))
-                                        .font(.system(.caption, design: .monospaced).bold())
-                                        .foregroundColor(line.kind == .removed ? .red : (line.kind == .inserted ? .green : .secondary))
-                                    Text(line.text)
-                                        .font(.system(size: 12))
-                                        .foregroundColor(line.kind == .removed ? .red : (line.kind == .inserted ? .green : .primary))
+                            WheelFriendlyScrollList(spacing: 4) {
+                                ForEach(diffLines) { line in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text(line.kind == .removed ? "−" : (line.kind == .inserted ? "+" : " "))
+                                            .font(.system(.caption, design: .monospaced).bold())
+                                            .foregroundColor(line.kind == .removed ? .red : (line.kind == .inserted ? .green : .secondary))
+                                        Text(line.text)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(line.kind == .removed ? .red : (line.kind == .inserted ? .green : .primary))
+                                    }
+                                    .padding(.vertical, 2)
                                 }
                             }
                         } else {
@@ -350,19 +436,22 @@ public struct DiskAndClamAVView: View {
 
     private var isAnalyzing: Bool { taskCenter.isKeyActive("scan.home_disk") }
 
+    private var activeCategoryKey: String {
+        switch vm.tab {
+        case 0: return "Large Files"
+        case 1: return "Large Folders"
+        case 2: return "Stale Files"
+        case 3: return "Installers"
+        default: return ""
+        }
+    }
+
     private var diskCandidates: [CleanupCandidate] {
-        let catFilter: String = {
-            switch vm.tab {
-            case 0: return "Large Files"
-            case 1: return "Large Folders"
-            case 2: return "Stale Files"
-            case 3: return "Installers"
-            default: return ""
-            }
-        }()
+        let catFilter = activeCategoryKey
         return appState.previewPool.filter {
             $0.module == .diskAnalyzer &&
             $0.categoryKey == catFilter &&
+            (!appState.showSelectedOnly || $0.isSelected) &&
             $0.matchesSearch(appState.globalSearchText)
         }
     }
@@ -375,9 +464,9 @@ public struct DiskAndClamAVView: View {
                               "真實物理空間洞察、安裝檔、ClamAV 按需掃描與還原帳本",
                               "Physical Disk Analyzer, Installers, Optional ClamAV & Undo History"))
                         .font(.title2.bold())
-                    Text(L.tr("基于 totalFileAllocatedSizeKey 计算真实物理占用（剔除稀疏虚报与未下载 iCloud 占位文件），结果持久化并支持增减量对比。",
-                              "基於 totalFileAllocatedSizeKey 計算真實物理佔用（剔除稀疏虛報與未下載 iCloud 佔位檔案），結果持久化並支援增減量對比。",
-                              "True physical disk blocks (excludes sparse & un-downloaded iCloud stubs); persisted with Delta tracking."))
+                    Text(L.tr("基于 totalFileAllocatedSizeKey 计算真实物理占用；勾选任意大文件或安装包都会汇入底部待清理购物车。",
+                              "基於 totalFileAllocatedSizeKey 計算真實物理佔用；勾選任意大檔案或安裝檔都會匯入底部待清理購物車。",
+                              "True physical disk blocks; check any large file or old installer to stage it in your Cleanup Cart."))
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
@@ -398,7 +487,7 @@ public struct DiskAndClamAVView: View {
                                     "\(rep.largeFiles.count) large files · \(rep.installers.count) installers")
                     }
                 } label: {
-                    Label(isAnalyzing ? L.tr("后台统计中...", "背景統計中...", "Analyzing in BG...") : L.tr("分析用户目录空间", "分析使用者目錄空間", "Analyze Home Disk"), systemImage: "internaldrive")
+                    Label(isAnalyzing ? L.tr("统计中...", "統計中...", "Analyzing...") : L.tr("分析空间", "分析空間", "Analyze"), systemImage: "internaldrive")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(isAnalyzing)
@@ -409,21 +498,40 @@ public struct DiskAndClamAVView: View {
 
             Picker("", selection: $vm.tab) {
                 Text(L.tr("大文件 (>50MB)", "大檔案 (>50MB)", "Large Files")).tag(0)
-                Text(L.tr("大文件夹汇总", "大資料夾彙總", "Large Folders")).tag(1)
+                Text(L.tr("大文件夹", "大資料夾", "Folders")).tag(1)
                 Text(L.tr("久未访问 (>180天)", "久未存取 (>180天)", "Stale (>180d)")).tag(2)
                 Text(L.tr(".dmg/.pkg 安装包", ".dmg/.pkg 安裝檔", "Installers")).tag(3)
-                Text(L.tr("可选 ClamAV 扫描", "可選 ClamAV 掃描", "ClamAV Plugin")).tag(4)
-                Text(L.tr("废纸篓还原账本 (\(appState.trashHistory.count))", "垃圾桶還原帳本 (\(appState.trashHistory.count))", "Undo History (\(appState.trashHistory.count))")).tag(5)
+                Text(L.tr("ClamAV 扫描", "ClamAV 掃描", "ClamAV")).tag(4)
+                Text(L.tr("还原账本 (\(appState.trashHistory.count))", "還原帳本 (\(appState.trashHistory.count))", "Undo (\(appState.trashHistory.count))")).tag(5)
             }
             .pickerStyle(.segmented)
 
             UniversalSearchHeader(placeholder: L.tr("搜索大文件、安装包名、新增或历史清理路径...", "搜尋大檔案、安裝檔名、新增或歷史清理路徑...", "Search large files, installers, new, or history path..."))
 
             if vm.tab <= 3 {
-                List(diskCandidates) { item in
-                    HumanCandidateRow(item: item) { appState.toggleCandidate(item.id) }
+                if !diskCandidates.isEmpty {
+                    HStack {
+                        let cat = activeCategoryKey
+                        Button(L.tr("全选本栏", "全選本欄", "Check All in Tab")) {
+                            for idx in appState.previewPool.indices where appState.previewPool[idx].module == .diskAnalyzer && appState.previewPool[idx].categoryKey == cat {
+                                appState.previewPool[idx].isSelected = true
+                            }
+                        }
+                        Button(L.tr("取消本栏勾选", "取消本欄勾選", "Uncheck Tab")) {
+                            for idx in appState.previewPool.indices where appState.previewPool[idx].module == .diskAnalyzer && appState.previewPool[idx].categoryKey == cat {
+                                appState.previewPool[idx].isSelected = false
+                            }
+                        }
+                        Spacer()
+                        Text(L.tr("共 \(diskCandidates.count) 项", "共 \(diskCandidates.count) 項", "\(diskCandidates.count) items"))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                WheelFriendlyScrollList {
+                    ForEach(diskCandidates) { item in
+                        HumanCandidateRow(item: item) { appState.toggleCandidate(item.id) }
+                    }
+                }
             } else if vm.tab == 4 {
                 clamAVSection
             } else {
@@ -437,9 +545,9 @@ public struct DiskAndClamAVView: View {
     private var clamAVSection: some View {
         BentoCard(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(L.tr("边界声明：默认不安装、不后台常驻，仅按需调用本机可选安装的 ClamAV (clamscan) 扫描指定目录（注：多源实时开源特征库模块将在下一阶段扩展）。",
-                          "邊界聲明：預設不安裝、不背景常駐，僅按需呼叫本機可選安裝的 ClamAV (clamscan) 掃描指定目錄（註：多源即時開源特徵庫模組將在下一階段擴充）。",
-                          "Scope Notice: Never pre-installed or resident. Invokes local ClamAV (`clamscan`) on demand; multi-feed open-source threat signatures planned next."))
+                Text(L.tr("边界声明：默认不安装、不后台常驻，仅按需调用本机可选安装的 ClamAV (clamscan) 扫描指定目录。",
+                          "邊界聲明：預設不安裝、不背景常駐，僅按需呼叫本機可選安裝的 ClamAV (clamscan) 掃描指定目錄。",
+                          "Scope Notice: Never pre-installed or resident. Invokes local ClamAV (`clamscan`) on demand."))
                     .font(.caption)
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(MacLimparTheme.amberGold.opacity(0.12)))
@@ -449,7 +557,7 @@ public struct DiskAndClamAVView: View {
                         Text(L.tr("已检测到本机 ClamAV：\(bin)", "已偵測到本機 ClamAV：\(bin)", "Detected local ClamAV: \(bin)"))
                             .font(.subheadline)
                         Spacer()
-                        Button(L.tr("选择目录按需扫描...", "選擇目錄按需掃描...", "Pick Folder & Scan...")) {
+                        Button(L.tr("选择目录扫描", "選擇目錄掃描", "Pick & Scan")) {
                             let panel = NSOpenPanel()
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = true
@@ -482,28 +590,33 @@ public struct DiskAndClamAVView: View {
     }
 
     private var trashUndoHistorySection: some View {
-        List(appState.trashHistory.filter {
+        let filteredHistory = appState.trashHistory.filter {
             let q = appState.globalSearchText.lowercased()
             return q.isEmpty || $0.originalPath.lowercased().contains(q)
-        }) { rec in
-            HStack {
-                RealFileIconView(path: rec.trashedPath, size: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(URL(fileURLWithPath: rec.originalPath).lastPathComponent).font(.subheadline.bold())
-                    Text(L.tr("原位置：\(rec.originalPath)", "原位置：\(rec.originalPath)", "Original: \(rec.originalPath)"))
-                        .font(.caption2.monospaced()).foregroundColor(.secondary)
-                }
-                Spacer()
-                Text(ByteCountFormatter.string(fromByteCount: rec.byteSize, countStyle: .file))
-                    .font(.caption.monospacedDigit())
-                Button(L.tr("一键放回原处", "一鍵放回原處", "Put Back")) {
-                    Task {
-                        _ = await SafeTrashEngine.shared.restoreFromTrash(rec)
-                        await appState.refreshTrashHistory()
+        }
+        return WheelFriendlyScrollList {
+            ForEach(filteredHistory) { rec in
+                HStack {
+                    RealFileIconView(path: rec.trashedPath, size: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(URL(fileURLWithPath: rec.originalPath).lastPathComponent).font(.subheadline.bold())
+                        Text(L.tr("原位置：\(rec.originalPath)", "原位置：\(rec.originalPath)", "Original: \(rec.originalPath)"))
+                            .font(.caption2.monospaced()).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: rec.byteSize, countStyle: .file))
+                        .font(.caption.monospacedDigit())
+                    Button(L.tr("放回原处", "放回原處", "Put Back")) {
+                        Task {
+                            _ = await SafeTrashEngine.shared.restoreFromTrash(rec)
+                            await appState.refreshTrashHistory()
+                        }
                     }
                 }
+                .padding(.vertical, 5)
+                .padding(.horizontal, 10)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.025)))
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

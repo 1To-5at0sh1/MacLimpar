@@ -60,7 +60,7 @@ cd MacLimpar
 MacLimpar compiles and packages Release artifacts (`.dmg`, `.zip`, and `SHA256SUMS.txt`) directly on local Apple Silicon hardware and publishes straight to GitHub Releases via `gh`:
 
 ```zsh
-./scripts/publish_to_github.sh 1.3.2
+./scripts/publish_to_github.sh 1.4.0
 ```
 
 ### 4. Open-Source Attribution & License
@@ -113,7 +113,7 @@ cd MacLimpar
 #### 維護者本機直發 GitHub Release（免排隊雲端 M 晶片主機）
 本專案統一採用**本機 Apple Silicon 原生編譯 + `gh release` 直傳**架構，一行指令即可在十餘秒內完成編譯、打包 `.dmg` / `.zip` / `SHA256SUMS.txt`、推送 Git 標籤並發佈 GitHub Release：
 ```zsh
-./scripts/publish_to_github.sh 1.3.2
+./scripts/publish_to_github.sh 1.4.0
 ```
 
 ### 4. 開源致謝與授權協議
