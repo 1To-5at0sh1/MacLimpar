@@ -902,11 +902,12 @@ public struct TrashCompletionSummaryModal: View {
                         .font(.system(size: 16, weight: .bold, design: .rounded))
 
                         if summary.skippedCount > 0 {
-                            Text(L.tr("（另有 \(summary.skippedCount) 项因系统保护或取消授权已跳过）",
-                                      "（另有 \(summary.skippedCount) 項因系統保護或取消授權已跳過）",
-                                      "(\(summary.skippedCount) protected or cancelled items skipped)"))
+                            Text(L.tr("另有 \(summary.skippedCount) 项受 macOS SIP、应用管理权限或运行中系统延伸功能保护未移走：\(summary.skippedPaths.prefix(2).joined(separator: " , "))",
+                                      "另有 \(summary.skippedCount) 項受 macOS SIP、應用管理權限或執行中系統延伸功能保護未移走：\(summary.skippedPaths.prefix(2).joined(separator: " , "))",
+                                      "\(summary.skippedCount) item(s) blocked by SIP / active System Extension: \(summary.skippedPaths.prefix(2).joined(separator: " , "))"))
                                 .font(.caption2)
                                 .foregroundColor(MacLimparTheme.amberGold)
+                                .lineLimit(2)
                         }
                     }
                     Spacer()

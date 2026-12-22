@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP_NAME="MacLimpar"
 BUNDLE_ID="org.maclimpar.app"
-VERSION="1.6.0"
+VERSION="1.6.2"
 INSTALL_DIR="/Applications/${APP_NAME}.app"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
@@ -73,7 +73,7 @@ cat > "${STAGE_APP}/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>15</string>
+    <string>17</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSArchitecturePriority</key>

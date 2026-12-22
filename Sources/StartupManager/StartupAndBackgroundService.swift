@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Darwin
+import ServiceManagement
 import MacLimparCore
 import DeepUninstaller
 
@@ -8,6 +9,8 @@ public enum StartupChannel: String, Codable {
     case userLaunchAgent = "User LaunchAgent"
     case systemLaunchAgent = "System LaunchAgent"
     case systemLaunchDaemon = "System LaunchDaemon"
+    case embeddedLaunchAgent = "Embedded LaunchAgent (SMAppService)"
+    case embeddedLaunchDaemon = "Embedded LaunchDaemon (SMAppService)"
     case embeddedLoginItem = "Embedded LoginItem (SMAppService)"
     case userCrontab = "User Crontab"
 }
@@ -64,6 +67,16 @@ public struct StartupServiceItem: Identifiable, Hashable, Codable {
         self.isNewlyAddedSinceLastScan = isNewlyAddedSinceLastScan
     }
 
+    /// True ONLY for standalone `.plist` files outside `.app` bundles (deleting files inside `.app/Contents/...` breaks code signatures!).
+    public var hasStandaloneTrashablePlist: Bool {
+        switch channel {
+        case .userLaunchAgent, .systemLaunchAgent, .systemLaunchDaemon:
+            return !plistOrSourcePath.contains(".app/Contents/")
+        case .embeddedLaunchAgent, .embeddedLaunchDaemon, .embeddedLoginItem, .userCrontab:
+            return false
+        }
+    }
+
     public func matchesSearch(_ query: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return true }
@@ -87,6 +100,8 @@ public struct RunningBackgroundProcess: Identifiable, Hashable {
     public let memoryMB: Double
     public let linkedLaunchdLabel: String?
     public let hasKeepAliveLock: Bool
+    public let isSystemExtension: Bool
+    public let systemExtensionBundleID: String?
     public let aliases: [String]
 
     public init(
@@ -99,6 +114,8 @@ public struct RunningBackgroundProcess: Identifiable, Hashable {
         memoryMB: Double,
         linkedLaunchdLabel: String?,
         hasKeepAliveLock: Bool,
+        isSystemExtension: Bool = false,
+        systemExtensionBundleID: String? = nil,
         aliases: [String]
     ) {
         self.pid = pid
@@ -110,6 +127,8 @@ public struct RunningBackgroundProcess: Identifiable, Hashable {
         self.memoryMB = memoryMB
         self.linkedLaunchdLabel = linkedLaunchdLabel
         self.hasKeepAliveLock = hasKeepAliveLock
+        self.isSystemExtension = isSystemExtension
+        self.systemExtensionBundleID = systemExtensionBundleID
         self.aliases = aliases
     }
 
@@ -119,14 +138,13 @@ public struct RunningBackgroundProcess: Identifiable, Hashable {
         if name.lowercased().contains(q) || executablePath.lowercased().contains(q) || vendorGroupTitle.lowercased().contains(q) {
             return true
         }
+        if let sbid = systemExtensionBundleID?.lowercased(), sbid.contains(q) { return true }
         if String(pid) == q { return true }
         return aliases.contains { $0.lowercased().contains(q) }
     }
 }
 
-/// Module 7: Full-Spectrum Autostart Penetration, Background Process Manager & macOS 27.3 Protection/TCC Auditor.
-/// Unmasks renamed/stealth daemons (e.g., groups `net.pulsesecure.*` under **Ivanti Secure Access VPN**),
-/// audits `System & App Protection Override` + orphaned TCC grants, and persists snapshots across restarts!
+/// Module 7: Full-Spectrum Autostart Penetration, App-Embedded `SMAppService` Scanner, System Extension Detector & TCC Auditor.
 public final class StartupAndBackgroundService: ObservableObject {
     public static let shared = StartupAndBackgroundService()
 
@@ -138,12 +156,13 @@ public final class StartupAndBackgroundService: ObservableObject {
     @Published public private(set) var startupDeltaCount: Int? = nil
     @Published public private(set) var newStartupItemsCount: Int = 0
     @Published public private(set) var isScanning: Bool = false
+    @Published public private(set) var busyActionIDs: Set<String> = []
 
     private let frozenLedgerURL: URL
     private var frozenLabels: Set<String> = []
 
-    private static let startupSnapshotKey = "v8.startup_items"
-    private static let protectionSnapshotKey = "v8.protection_audit"
+    private static let startupSnapshotKey = "v9.startup_items"
+    private static let protectionSnapshotKey = "v9.protection_audit"
 
     private init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -166,7 +185,6 @@ public final class StartupAndBackgroundService: ObservableObject {
         }
     }
 
-    /// Instant hydration from SQLite on app launch so Startup & Protection tabs are never empty!
     @MainActor
     public func hydratePersistedSnapshot() async {
         let decoder = JSONDecoder()
@@ -189,8 +207,14 @@ public final class StartupAndBackgroundService: ObservableObject {
     }
 
     @MainActor
-    public func refreshAll(reporter: JobProgressReporter? = nil) async {
-        guard !isScanning else { return }
+    public func refreshAll(reporter: JobProgressReporter? = nil, waitIfBusy: Bool = false) async {
+        if isScanning {
+            if !waitIfBusy { return }
+            for _ in 0..<60 where isScanning {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if isScanning { return }
+        }
         isScanning = true
         defer { isScanning = false }
         let L = LocalizationManager.shared
@@ -205,7 +229,7 @@ public final class StartupAndBackgroundService: ObservableObject {
         let installedApps = await DeepUninstallerService.shared.discoverInstalledApps(reporter: reporter)
         if reporter?.isCancelled == true { return }
 
-        reporter?.report(0.48, L.tr("正在穿透扫描三大 Launchd 目录、内嵌登录项与定时任务...", "正在穿透掃描三大 Launchd 目錄、內嵌登入項與排程任務...", "Scanning LaunchDaemons, LaunchAgents, LoginItems & crontab..."), force: true)
+        reporter?.report(0.45, L.tr("正在穿透扫描 Launchd 目录、App 内嵌守护服务与定时任务...", "正在穿透掃描 Launchd 目錄、App 內嵌守護服務與排程任務...", "Scanning Launchd, embedded SMAppService daemons & crontab..."), force: true)
         let launchctlRunningMap = (try? await ConcurrencyLimiter.shared.runUtility {
             Self.queryActiveLaunchctlPIDs()
         }) ?? [:]
@@ -218,10 +242,24 @@ public final class StartupAndBackgroundService: ObservableObject {
             )
         }) ?? []
 
-        // Annotate newly appeared startup items compared to previous persisted snapshot
+        reporter?.report(0.72, L.tr("正在采集后台驻留进程与 SystemExtensions 状态...", "正在採集背景駐留行程與 SystemExtensions 狀態...", "Inspecting live background processes & SystemExtensions..."), force: true)
+        let discoveredProcs = (try? await ConcurrencyLimiter.shared.runUtility {
+            Self.scanNonAppleBackgroundProcesses(startupItems: rawStartups, installedApps: installedApps)
+        }) ?? []
+
+        // Backfill runningPID for root `system/` LaunchDaemons (which unprivileged `launchctl list` hides) by matching live process executable paths!
         var newAdded = 0
         let annotatedStartups: [StartupServiceItem] = rawStartups.map { item in
             var copy = item
+            if copy.runningPID == nil, let exe = copy.executablePath {
+                if let matchedProc = discoveredProcs.first(where: { $0.executablePath == exe }) {
+                    copy.runningPID = matchedProc.pid
+                }
+            }
+            // If it is actively running right now, clear any stale frozen flag so UI always reflects truth
+            if copy.runningPID != nil && copy.isFrozenByMacLimpar {
+                copy.isFrozenByMacLimpar = false
+            }
             if hadPreviousBaseline && !previousIDs.contains(item.id) {
                 copy.isNewlyAddedSinceLastScan = true
                 newAdded += 1
@@ -231,12 +269,7 @@ public final class StartupAndBackgroundService: ObservableObject {
             return copy
         }
 
-        reporter?.report(0.74, L.tr("正在采集后台驻留进程与 KeepAlive 保活锁状态...", "正在採集背景駐留行程與 KeepAlive 保活鎖狀態...", "Inspecting live background processes & KeepAlive locks..."), force: true)
-        let discoveredProcs = (try? await ConcurrencyLimiter.shared.runUtility {
-            Self.scanNonAppleBackgroundProcesses(startupItems: annotatedStartups)
-        }) ?? []
-
-        reporter?.report(0.88, L.tr("正在审计 System & App Protection Override 与 TCC 高危残留权限...", "正在審計 System & App Protection Override 與 TCC 高危殘留權限...", "Auditing System & App Protection Override & TCC grants..."), force: true)
+        reporter?.report(0.88, L.tr("正在审计 System & App Protection Override 与 TCC 权限库...", "正在審計 System & App Protection Override 與 TCC 權限庫...", "Auditing System & App Protection Override & TCC grants..."), force: true)
         let auditOutcome = (try? await ConcurrencyLimiter.shared.runUtility {
             ProtectionAndTCCAuditor.auditAll(
                 installedApps: installedApps,
@@ -255,7 +288,6 @@ public final class StartupAndBackgroundService: ObservableObject {
         self.newStartupItemsCount = newAdded
         self.startupDeltaCount = hadPreviousBaseline ? (annotatedStartups.count - previousCount) : nil
 
-        // Persist snapshots to SQLite asynchronously so next app open hydrates immediately!
         let encoder = JSONEncoder()
         if let sData = try? encoder.encode(annotatedStartups),
            let sJSON = String(data: sData, encoding: .utf8) {
@@ -275,7 +307,7 @@ public final class StartupAndBackgroundService: ObservableObject {
         let L = LocalizationManager.shared
         var items: [StartupServiceItem] = []
 
-        // 1. Scan all 3 Launchd directories (catches stealth plists bypassing System Settings!)
+        // 1. Scan all 3 standalone Launchd directories
         let dirs: [(String, StartupChannel)] = [
             ("\(NSHomeDirectory())/Library/LaunchAgents", .userLaunchAgent),
             ("/Library/LaunchAgents", .systemLaunchAgent),
@@ -286,8 +318,10 @@ public final class StartupAndBackgroundService: ObservableObject {
             guard let files = try? FileManager.default.contentsOfDirectory(atPath: dirPath) else { continue }
             for file in files where file.hasSuffix(".plist") && !file.hasPrefix("com.apple.") && !file.contains("maclimpar") {
                 let fullPath = "\(dirPath)/\(file)"
+                if AntiResurrectionStore.isMacLimparTombstoneFile(path: fullPath) { continue }
                 guard let dict = NSDictionary(contentsOfFile: fullPath) else { continue }
                 let label = (dict["Label"] as? String) ?? (file as NSString).deletingPathExtension
+                if label.hasPrefix("org.maclimpar.tombstone.") { continue }
                 let prog = (dict["Program"] as? String) ?? ((dict["ProgramArguments"] as? [String])?.first)
                 let runAtLoad = (dict["RunAtLoad"] as? Bool) ?? false
                 let keepAlive: Bool = {
@@ -313,9 +347,9 @@ public final class StartupAndBackgroundService: ObservableObject {
                 }()
 
                 let tooltip = L.tr(
-                    "【休眠冻结】不删除软件，仅用 launchctl disable + bootout 彻底掐断开机自启与后台保活；需要用该软件（如连 VPN）时点击【唤醒】即可恢复。",
-                    "【休眠凍結】不刪除軟體，僅用 launchctl disable + bootout 徹底掐斷開機自啟與背景保活；需要用該軟體（如連 VPN）時點擊【喚醒】即可恢復。",
-                    "Freeze stops and disables auto-start/KeepAlive across reboots without deleting the app; click Wake anytime you need to use it."
+                    "【停止并休眠】不删除软件，用 launchctl disable + bootout 彻底掐断开机自启与后台保活；左侧打勾可将此 .plist 移入垃圾桶。",
+                    "【停止並休眠】不刪除軟體，用 launchctl disable + bootout 徹底掐斷開機自啟與背景保活；左側打勾可將此 .plist 移入垃圾桶。",
+                    "Stop & Freeze unloads and disables auto-start/KeepAlive without deleting the app; check left box to move this .plist to Trash."
                 )
 
                 items.append(StartupServiceItem(
@@ -337,34 +371,92 @@ public final class StartupAndBackgroundService: ObservableObject {
             }
         }
 
-        // 2. Scan embedded `.app/Contents/Library/LoginItems/` (SMAppService helpers hidden inside .app bundles)
+        // 2. Scan modern `SMAppService` embedded `Contents/Library/LaunchAgents` & `Contents/Library/LaunchDaemons` inside `.app` bundles!
+        // (Catches Little Snitch 6 `at.obdev.littlesnitch.daemon`/`agent`, Docker, Raycast, CleanMyMac, 1Password, Adobe, etc.!)
         for app in installedApps {
+            let embeddedLaunchDirs: [(subpath: String, channel: StartupChannel)] = [
+                ("Contents/Library/LaunchAgents", .embeddedLaunchAgent),
+                ("Contents/Library/LaunchDaemons", .embeddedLaunchDaemon)
+            ]
+            for (sub, channel) in embeddedLaunchDirs {
+                let dirURL = app.appURL.appendingPathComponent(sub)
+                guard let files = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else { continue }
+                for file in files where file.hasSuffix(".plist") && !file.hasPrefix("com.apple.") {
+                    let fullPath = dirURL.appendingPathComponent(file).path
+                    guard let dict = NSDictionary(contentsOfFile: fullPath) else { continue }
+                    let label = (dict["Label"] as? String) ?? (file as NSString).deletingPathExtension
+                    let resolvedExe: String? = {
+                        if let bundleProg = dict["BundleProgram"] as? String, !bundleProg.isEmpty {
+                            return app.appURL.appendingPathComponent(bundleProg).path
+                        }
+                        if let prog = dict["Program"] as? String, !prog.isEmpty {
+                            return prog
+                        }
+                        return (dict["ProgramArguments"] as? [String])?.first
+                    }()
+                    let runAtLoad = (dict["RunAtLoad"] as? Bool) ?? true
+                    let keepAlive: Bool = {
+                        if let b = dict["KeepAlive"] as? Bool { return b }
+                        if let d = dict["KeepAlive"] as? NSDictionary { return d.count > 0 }
+                        return false
+                    }()
+                    let vendor = HumanKnowledgeBase.matchVendor(identifierOrPath: label)
+
+                    items.append(StartupServiceItem(
+                        label: label,
+                        vendorGroupTitle: vendor?.app ?? app.name,
+                        channel: channel,
+                        plistOrSourcePath: fullPath,
+                        executablePath: resolvedExe,
+                        hostAppPath: app.appURL.path,
+                        teamID: app.teamID,
+                        runAtLoad: runAtLoad,
+                        keepAlive: keepAlive,
+                        isFrozenByMacLimpar: frozenLabels.contains(label),
+                        runningPID: activePIDs[label],
+                        aliases: [app.name, app.bundleID, label] + (vendor?.aliases ?? []),
+                        humanSummary: channel == .embeddedLaunchDaemon
+                            ? L.tr("内嵌于 \(app.name).app 的系统级守护服务 (SMAppService Daemon)", "內嵌於 \(app.name).app 的系統級守護服務 (SMAppService Daemon)", "App-embedded SMAppService Daemon inside \(app.name).app")
+                            : L.tr("内嵌于 \(app.name).app 的用户后台服务 (SMAppService Agent)", "內嵌於 \(app.name).app 的使用者背景服務 (SMAppService Agent)", "App-embedded SMAppService Agent inside \(app.name).app"),
+                        hoverFreezeExplanation: L.tr(
+                            "位于主程序包内部（不可单删文件以免破坏签名）；点击右侧【停止并休眠】即可停止并禁止自启，也可在系统设置“登录项与延伸功能”中关闭。",
+                            "位於主程式包內部（不可單刪檔案以免破壞簽章）；點擊右側【停止並休眠】即可停止並禁止自啟，也可在系統設定「登入項目與延伸功能」中關閉。",
+                            "Bundled inside .app (cannot trash single plist without breaking signature); click Stop & Freeze to unload and disable."
+                        )
+                    ))
+                }
+            }
+
+            // 3. Scan embedded `.app/Contents/Library/LoginItems/*.app`
             let embeddedDir = app.appURL.appendingPathComponent("Contents/Library/LoginItems")
-            guard let helpers = try? FileManager.default.contentsOfDirectory(at: embeddedDir, includingPropertiesForKeys: nil) else { continue }
-            for helper in helpers where helper.pathExtension == "app" {
-                let hPlist = NSDictionary(contentsOf: helper.appendingPathComponent("Contents/Info.plist"))
-                let hBID = (hPlist?["CFBundleIdentifier"] as? String) ?? helper.deletingPathExtension().lastPathComponent
-                let vendor = HumanKnowledgeBase.matchVendor(identifierOrPath: hBID)
-                items.append(StartupServiceItem(
-                    label: hBID,
-                    vendorGroupTitle: vendor?.app ?? app.name,
-                    channel: .embeddedLoginItem,
-                    plistOrSourcePath: helper.path,
-                    executablePath: helper.path,
-                    hostAppPath: app.appURL.path,
-                    teamID: app.teamID,
-                    runAtLoad: true,
-                    keepAlive: false,
-                    isFrozenByMacLimpar: frozenLabels.contains(hBID),
-                    runningPID: activePIDs[hBID],
-                    aliases: [app.name, app.bundleID, hBID] + (vendor?.aliases ?? []),
-                    humanSummary: L.tr("内嵌于 \(app.name).app 包内的登录自启助手", "內嵌於 \(app.name).app 套件內的登入自啟助手", "Login helper embedded inside \(app.name).app"),
-                    hoverFreezeExplanation: L.tr("内嵌登录项由 macOS 系统设置 -> 通用 -> 登录项与扩展 管控，也可通过休眠指令停止当前后台辅助进程。", "內嵌登入項目由 macOS 系統設定 -> 一般 -> 登入項目與延伸功能 管控，也可透過休眠指令停止目前背景輔助行程。", "Managed via SMAppService / Login Items; Freeze terminates active helper instance.")
-                ))
+            if let helpers = try? FileManager.default.contentsOfDirectory(at: embeddedDir, includingPropertiesForKeys: nil) {
+                for helper in helpers where helper.pathExtension == "app" {
+                    let hPlist = NSDictionary(contentsOf: helper.appendingPathComponent("Contents/Info.plist"))
+                    let hBID = (hPlist?["CFBundleIdentifier"] as? String) ?? helper.deletingPathExtension().lastPathComponent
+                    let hExeName = (hPlist?["CFBundleExecutable"] as? String) ?? helper.deletingPathExtension().lastPathComponent
+                    let hExePath = helper.appendingPathComponent("Contents/MacOS/\(hExeName)").path
+                    let vendor = HumanKnowledgeBase.matchVendor(identifierOrPath: hBID)
+                    items.append(StartupServiceItem(
+                        label: hBID,
+                        vendorGroupTitle: vendor?.app ?? app.name,
+                        channel: .embeddedLoginItem,
+                        plistOrSourcePath: helper.path,
+                        executablePath: hExePath,
+                        hostAppPath: app.appURL.path,
+                        teamID: app.teamID,
+                        runAtLoad: true,
+                        keepAlive: false,
+                        isFrozenByMacLimpar: frozenLabels.contains(hBID),
+                        runningPID: activePIDs[hBID],
+                        aliases: [app.name, app.bundleID, hBID] + (vendor?.aliases ?? []),
+                        humanSummary: L.tr("内嵌于 \(app.name).app 包内的登录自启助手", "內嵌於 \(app.name).app 套件內的登入自啟助手", "Login helper embedded inside \(app.name).app"),
+                        hoverFreezeExplanation: L.tr("内嵌登录项位于主程序包内；可点【停止并休眠】终止当前后台运行，或在系统设置“登录项与延伸功能”关闭允许在后台运行。", "內嵌登入項目位於主程式包內；可點【停止並休眠】終止目前背景執行，或在系統設定「登入項目與延伸功能」關閉允許在背景執行。", "Embedded login item; click Stop & Freeze or toggle off in System Settings > Login Items & Extensions.")
+                    ))
+                }
             }
         }
 
-        // 3. Scan user `crontab -l`
+        // 4. Scan user `crontab -l`
         if let cronText = SafeSubprocessRunner.run(executable: "/usr/bin/crontab", arguments: ["-l"], timeoutSeconds: 2.0) {
             for (idx, rawLine) in cronText.components(separatedBy: .newlines).enumerated() {
                 let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -440,7 +532,41 @@ public final class StartupAndBackgroundService: ObservableObject {
         return map
     }
 
-    private static func scanNonAppleBackgroundProcesses(startupItems: [StartupServiceItem]) -> [RunningBackgroundProcess] {
+    private struct SystemExtensionBundleMeta {
+        let bundleID: String?
+        let vendorTitle: String?
+    }
+
+    private static func inspectSystemExtensionBundle(forExecutable commPath: String, installedApps: [InstalledAppBundle]) -> SystemExtensionBundleMeta {
+        guard commPath.hasPrefix("/Library/SystemExtensions/"),
+              let range = commPath.range(of: ".systemextension/") else {
+            return SystemExtensionBundleMeta(bundleID: nil, vendorTitle: nil)
+        }
+        let extBundlePath = String(commPath[..<range.upperBound]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let infoPlistPath = "/\(extBundlePath)/Contents/Info.plist"
+        let dict = NSDictionary(contentsOfFile: infoPlistPath)
+        let bid = (dict?["CFBundleIdentifier"] as? String) ?? URL(fileURLWithPath: extBundlePath).deletingPathExtension().lastPathComponent
+        let displayName = (dict?["CFBundleDisplayName"] as? String) ?? (dict?["CFBundleName"] as? String)
+
+        let lowerBID = bid.lowercased()
+        let matchedHost = installedApps.first {
+            let appBID = $0.bundleID.lowercased()
+            if lowerBID.hasPrefix(appBID + ".") || appBID == lowerBID { return true }
+            let p1 = appBID.split(separator: ".")
+            let p2 = lowerBID.split(separator: ".")
+            return p1.count >= 3 && p2.count >= 3 && p1.prefix(3) == p2.prefix(3)
+        }
+
+        if let host = matchedHost {
+            return SystemExtensionBundleMeta(bundleID: bid, vendorTitle: "\(host.name) — System Extension")
+        }
+        return SystemExtensionBundleMeta(bundleID: bid, vendorTitle: displayName ?? bid)
+    }
+
+    private static func scanNonAppleBackgroundProcesses(
+        startupItems: [StartupServiceItem],
+        installedApps: [InstalledAppBundle]
+    ) -> [RunningBackgroundProcess] {
         guard let out = SafeSubprocessRunner.run(executable: "/bin/ps", arguments: ["-axo", "pid=,ppid=,pcpu=,rss=,comm="], timeoutSeconds: 3.0) else {
             return []
         }
@@ -470,11 +596,14 @@ public final class StartupAndBackgroundService: ObservableObject {
             let baseName = URL(fileURLWithPath: commPath).lastPathComponent
             if baseName.hasPrefix("com.apple.") { continue }
 
+            let isSysExt = commPath.hasPrefix("/Library/SystemExtensions/")
+            let sysExtMeta = isSysExt ? inspectSystemExtensionBundle(forExecutable: commPath, installedApps: installedApps) : SystemExtensionBundleMeta(bundleID: nil, vendorTitle: nil)
+
             let linked = startupItems.first { item in
                 item.runningPID == pid || (item.executablePath != nil && item.executablePath == commPath)
             }
-            let vendorMatch = HumanKnowledgeBase.matchVendor(identifierOrPath: commPath)
-            let groupTitle = linked?.vendorGroupTitle ?? vendorMatch?.app ?? baseName
+            let vendorMatch = HumanKnowledgeBase.matchVendor(identifierOrPath: "\(commPath) \(sysExtMeta.bundleID ?? "")")
+            let groupTitle = sysExtMeta.vendorTitle ?? linked?.vendorGroupTitle ?? vendorMatch?.app ?? baseName
 
             list.append(RunningBackgroundProcess(
                 pid: pid,
@@ -485,51 +614,74 @@ public final class StartupAndBackgroundService: ObservableObject {
                 cpuPercent: cpu,
                 memoryMB: rssKB / 1024.0,
                 linkedLaunchdLabel: linked?.label,
-                hasKeepAliveLock: linked?.keepAlive ?? false,
-                aliases: (linked?.aliases ?? []) + (vendorMatch?.aliases ?? [])
+                hasKeepAliveLock: isSysExt || (linked?.keepAlive ?? false),
+                isSystemExtension: isSysExt,
+                systemExtensionBundleID: sysExtMeta.bundleID,
+                aliases: (linked?.aliases ?? []) + (vendorMatch?.aliases ?? []) + [sysExtMeta.bundleID ?? ""].filter { !$0.isEmpty }
             ))
         }
 
         return list.sorted { ($0.memoryMB + $0.cpuPercent * 10) > ($1.memoryMB + $1.cpuPercent * 10) }
     }
 
-    // MARK: - Freeze (Sleep), Wake (Restore), TCC Reset & Rogue Self-Lock Removal
+    // MARK: - Freeze (Sleep), Wake (Restore), SystemExtensions Settings & TCC Reset
     @MainActor
-    public func setFrozenState(_ freeze: Bool, for items: [StartupServiceItem]) async -> Bool {
+    public func setFrozenState(_ freeze: Bool, for items: [StartupServiceItem], skipRefresh: Bool = false) async -> Bool {
         let uid = getuid()
         var userCmds: [String] = []
         var rootCmds: [String] = []
 
         for item in items {
             let qPlist = SafeTrashEngine.shared.shellQuote(item.plistOrSourcePath)
+            let qLabel = SafeTrashEngine.shared.shellQuote(item.label)
             switch item.channel {
             case .userLaunchAgent:
                 if freeze {
-                    userCmds.append("launchctl bootout gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
-                    userCmds.append("launchctl disable gui/\(uid)/\(SafeTrashEngine.shared.shellQuote(item.label)) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl bootout gui/\(uid) \(qPlist) >/dev/null 2>&1 || launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
                 } else {
-                    userCmds.append("launchctl enable gui/\(uid)/\(SafeTrashEngine.shared.shellQuote(item.label)) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl bootstrap gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
+                }
+            case .embeddedLaunchAgent:
+                if freeze {
+                    userCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    if let pid = item.runningPID, pid > 0 {
+                        userCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                    }
+                } else {
+                    userCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
                     userCmds.append("launchctl bootstrap gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
                 }
             case .systemLaunchAgent:
                 if freeze {
-                    rootCmds.append("launchctl bootout gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
-                    rootCmds.append("launchctl disable gui/\(uid)/\(SafeTrashEngine.shared.shellQuote(item.label)) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl bootout gui/\(uid) \(qPlist) >/dev/null 2>&1 || launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
                 } else {
-                    rootCmds.append("launchctl enable gui/\(uid)/\(SafeTrashEngine.shared.shellQuote(item.label)) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
                     rootCmds.append("launchctl bootstrap gui/\(uid) \(qPlist) >/dev/null 2>&1 || true")
                 }
-            case .systemLaunchDaemon:
+            case .systemLaunchDaemon, .embeddedLaunchDaemon:
                 if freeze {
-                    rootCmds.append("launchctl bootout system \(qPlist) >/dev/null 2>&1 || true")
-                    rootCmds.append("launchctl disable system/\(SafeTrashEngine.shared.shellQuote(item.label)) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl disable system/\(qLabel) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl bootout system/\(qLabel) >/dev/null 2>&1 || launchctl bootout system \(qPlist) >/dev/null 2>&1 || true")
+                    if let pid = item.runningPID, pid > 0 {
+                        rootCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                    }
                 } else {
-                    rootCmds.append("launchctl enable system/\(SafeTrashEngine.shared.shellQuote(item.label)) >/dev/null 2>&1 || true")
+                    rootCmds.append("launchctl enable system/\(qLabel) >/dev/null 2>&1 || true")
                     rootCmds.append("launchctl bootstrap system \(qPlist) >/dev/null 2>&1 || true")
                 }
             case .embeddedLoginItem:
-                if freeze, let pid = item.runningPID {
-                    userCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                if freeze {
+                    userCmds.append("launchctl disable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    userCmds.append("launchctl bootout gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
+                    if let pid = item.runningPID, pid > 0 {
+                        userCmds.append("kill -TERM \(pid) >/dev/null 2>&1 || true")
+                    }
+                } else {
+                    userCmds.append("launchctl enable gui/\(uid)/\(qLabel) >/dev/null 2>&1 || true")
                 }
             case .userCrontab:
                 break
@@ -537,15 +689,15 @@ public final class StartupAndBackgroundService: ObservableObject {
         }
 
         if !userCmds.isEmpty {
-            let joinedUser = userCmds.joined(separator: " ; ")
+            let joinedUser = userCmds.joined(separator: "\n")
             _ = try? await ConcurrencyLimiter.shared.runUtility {
-                SafeSubprocessRunner.run(executable: "/bin/sh", arguments: ["-c", joinedUser], timeoutSeconds: 4.0)
+                SafeSubprocessRunner.run(executable: "/bin/sh", arguments: ["-c", joinedUser], timeoutSeconds: 5.0)
             }
         }
 
         var adminOK = true
         if !rootCmds.isEmpty {
-            adminOK = await SafeTrashEngine.runAdminShellCommandOnce(rootCmds.joined(separator: " ; "))
+            adminOK = await SafeTrashEngine.runAdminShellCommandOnce(rootCmds.joined(separator: "\n"))
         }
 
         if adminOK {
@@ -553,63 +705,148 @@ public final class StartupAndBackgroundService: ObservableObject {
                 if freeze { frozenLabels.insert(item.label) } else { frozenLabels.remove(item.label) }
             }
             saveFrozenLedger()
-            await refreshAll()
+            if !skipRefresh {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                await refreshAll(waitIfBusy: true)
+            }
         }
         return adminOK
     }
 
-    /// Immediately halts both linked Launchd services (`bootout + disable`) AND any live background PIDs running right now!
+    /// Immediately halts linked Launchd services (`disable + bootout`) AND kills any non-SystemExtension background PIDs,
+    /// then forces a fresh live re-scan and returns an accurate status summary!
     @MainActor
-    public func stopAndFreezeAuditEntry(_ auditEntry: ProtectionAuditEntry) async -> Bool {
+    public func stopAndFreezeAuditEntry(_ auditEntry: ProtectionAuditEntry) async -> String {
+        let L = LocalizationManager.shared
+        busyActionIDs.insert(auditEntry.id)
+        defer { busyActionIDs.remove(auditEntry.id) }
+
         let labelSet = Set(auditEntry.linkedStartupLabels)
         let targets = startupItems.filter { labelSet.contains($0.label) }
         var ok = true
         if !targets.isEmpty {
-            ok = await setFrozenState(true, for: targets)
+            ok = await setFrozenState(true, for: targets, skipRefresh: true)
         }
-        // Also terminate any remaining live background processes belonging to this software
+
         var needAdminPIDs: [Int32] = []
-        for pid in auditEntry.activeBackgroundPIDs where pid > 0 {
-            if kill(pid, SIGTERM) != 0 && errno == EPERM {
+        for pid in auditEntry.nonSysExtBackgroundPIDs where pid > 0 {
+            if Darwin.kill(pid, SIGTERM) != 0 && errno == EPERM {
                 needAdminPIDs.append(pid)
             }
         }
+
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        // Escalate to SIGKILL for any stubborn non-SystemExtension process still alive after SIGTERM
+        for pid in auditEntry.nonSysExtBackgroundPIDs where pid > 0 {
+            if Darwin.kill(pid, 0) == 0 {
+                _ = Darwin.kill(pid, SIGKILL)
+            } else if errno == EPERM && !needAdminPIDs.contains(pid) {
+                needAdminPIDs.append(pid)
+            }
+        }
+
         if !needAdminPIDs.isEmpty {
             let pidArgs = needAdminPIDs.map(String.init).joined(separator: " ")
-            _ = await SafeTrashEngine.runAdminShellCommandOnce("kill -TERM \(pidArgs) >/dev/null 2>&1 || true")
+            let killScript = "kill -TERM \(pidArgs) >/dev/null 2>&1 || true ; sleep 0.25 ; kill -KILL \(pidArgs) >/dev/null 2>&1 || true"
+            ok = await SafeTrashEngine.runAdminShellCommandOnce(killScript) && ok
         }
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        await refreshAll()
-        return ok
+
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        await refreshAll(waitIfBusy: true)
+
+        if !ok {
+            return L.tr("⚠️ 未完成管理员授权，部分系统级守护服务未能停止。",
+                        "⚠️ 未完成管理員授權，部分系統級守護服務未能停止。",
+                        "⚠️ Authorization cancelled; some system daemons remain running.")
+        }
+
+        if auditEntry.isSystemExtension {
+            return L.tr(
+                "已停用可管控守护服务；该软件另有 macOS 系统延伸核心（受 SIP 保护会秒复活），请点该行右侧【延伸开关 ↗】在系统设置关闭！",
+                "已停用可管控守護服務；該軟體另有 macOS 系統延伸核心（受 SIP 保護會秒復活），請點該行右側【延伸開關 ↗】在系統設定關閉！",
+                "Stopped controllable helpers; to disable its SIP-managed System Extension permanently, click 'Extensions ↗' on the row."
+            )
+        }
+
+        let updatedEntry = protectionAuditEntries.first { $0.id == auditEntry.id }
+        if let rem = updatedEntry?.activeBackgroundPIDs.count, rem > 0 {
+            return L.tr(
+                "已执行停止指令，但系统登录项仍在自动拉起 (\(rem) 个进程)；请点【延伸开关 ↗】在“允许在后台运行”中关闭开关。",
+                "已執行停止指令，但系統登入項仍在自動拉起 (\(rem) 個進程)；請點【延伸開關 ↗】在「允許在背景執行」中關閉開關。",
+                "Process respawned by macOS Login Items (\(rem) active); click 'Extensions ↗' to toggle OFF 'Allow in the Background'."
+            )
+        }
+
+        return L.tr(
+            "✅ 已停止 \(auditEntry.displayTitle) 的后台运行并休眠开机自启！",
+            "✅ 已停止 \(auditEntry.displayTitle) 的背景執行並休眠開機自啟！",
+            "✅ Stopped background processes & froze autostart for \(auditEntry.displayTitle)!"
+        )
     }
 
-    /// Invokes official `/usr/bin/tccutil reset All <bundleID>` to cleanly revoke elevated or orphaned TCC grants.
     @MainActor
     public func resetTCCPermissions(for auditEntry: ProtectionAuditEntry) async -> String {
         let L = LocalizationManager.shared
-        guard auditEntry.isBundleIDClient else {
-            return L.tr("路径型命令行权限请在系统设置 -> 隐私与安全性中手动关闭。", "路徑型命令列權限請在系統設定 -> 隱私權與安全性中手動關閉。", "Binary-path grants must be toggled off in System Settings > Privacy & Security.")
-        }
-        let bid = auditEntry.clientIdentifier
-        let out = (try? await ConcurrencyLimiter.shared.runUtility {
-            SafeSubprocessRunner.run(executable: "/usr/bin/tccutil", arguments: ["reset", "All", bid], timeoutSeconds: 4.0, captureStderr: true)
-        }) ?? nil
+        busyActionIDs.insert(auditEntry.id)
+        defer { busyActionIDs.remove(auditEntry.id) }
 
-        await refreshAll()
-        if let text = out, text.lowercased().contains("successfully") {
-            return L.tr("已通过官方 tccutil 成功重置 \(auditEntry.displayTitle) (\(bid)) 的全部隐私与覆写权限。",
-                        "已透過官方 tccutil 成功重置 \(auditEntry.displayTitle) (\(bid)) 的全部隱私與覆寫權限。",
-                        "Successfully reset all TCC permissions for \(auditEntry.displayTitle) (\(bid)).")
+        if !auditEntry.hasTCCDatabaseGrants && auditEntry.isSystemExtension {
+            SMAppService.openSystemSettingsLoginItems()
+            return L.tr(
+                "🧩 该项为 macOS 系统延伸核心（并非 TCC 隐私记录），已为您打开【登录项与延伸功能】，关闭对应开关即可彻底停用！",
+                "🧩 該項為 macOS 系統延伸核心（並非 TCC 隱私紀錄），已為您打開【登入項目與延伸功能】，關閉對應開關即可徹底停用！",
+                "🧩 System Extensions are managed in Login Items & Extensions (opened for you) — toggle OFF there to disable!"
+            )
+        }
+
+        guard auditEntry.isBundleIDClient else {
+            AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
+            return L.tr("路径型系统权限需在系统设置 -> 隐私与安全性中手动关闭（已为您打开）。",
+                        "路徑型系統權限需在系統設定 -> 隱私權與安全性中手動關閉（已為您打開）。",
+                        "Binary-path grants must be toggled off in System Settings > Privacy & Security (opened).")
+        }
+
+        let bid = auditEntry.clientIdentifier
+        let beforeKeys = Set(auditEntry.rawServiceKeys.filter { $0 != "SystemExtension" && $0 != "RogueImmutableFlag" })
+
+        _ = try? await ConcurrencyLimiter.shared.runUtility {
+            SafeSubprocessRunner.run(executable: "/usr/bin/tccutil", arguments: ["reset", "All", bid], timeoutSeconds: 4.0, captureStderr: true)
+        }
+
+        await refreshAll(waitIfBusy: true)
+
+        let afterEntry = protectionAuditEntries.first { $0.id == auditEntry.id }
+        let afterKeys = Set((afterEntry?.rawServiceKeys ?? []).filter { $0 != "SystemExtension" && $0 != "RogueImmutableFlag" })
+
+        if afterKeys.isEmpty {
+            return L.tr(
+                "✅ 已成功撤销 \(auditEntry.displayTitle) (\(bid)) 的隐私与权限记录！",
+                "✅ 已成功撤銷 \(auditEntry.displayTitle) (\(bid)) 的隱私與權限紀錄！",
+                "✅ Successfully revoked TCC permissions for \(auditEntry.displayTitle) (\(bid))!"
+            )
+        } else if afterKeys.count < beforeKeys.count {
+            AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
+            return L.tr(
+                "已清除用户层权限；剩余 \(afterKeys.count) 项属 macOS SIP 保护的系统层开关，已打开【隐私与安全性】请手动拨关。",
+                "已清除使用者層權限；剩餘 \(afterKeys.count) 項屬 macOS SIP 保護的系統層開關，已打開【隱私權與安全性】請手動撥關。",
+                "Cleared user-level grants; \(afterKeys.count) SIP-protected system switch(es) must be toggled off manually in Privacy & Security (opened)."
+            )
         } else {
-            return L.tr("已执行 tccutil 重置 \(bid)；若系统级项目仍存在，请点【隐私设置】在系统开关中关闭。",
-                        "已執行 tccutil 重置 \(bid)；若系統級項目仍存在，請點【隱私設定】在系統開關中關閉。",
-                        "Executed tccutil reset for \(bid); toggle System Settings if a system-level switch remains.")
+            AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
+            return L.tr(
+                "该系统级权限受 macOS SIP 保护（禁止命令行静默篡改），已为您打开系统设置【隐私与安全性】，请手动关闭开关。",
+                "該系統級權限受 macOS SIP 保護（禁止命令列靜默篡改），已為您打開系統設定【隱私權與安全性】，請手動關閉開關。",
+                "This system-wide grant is SIP-protected against CLI removal; opened Privacy & Security so you can toggle it off."
+            )
         }
     }
 
-    /// Removes rogue `chflags uchg / schg` immutable flags placed by third-party software on its own plists/helpers.
     @MainActor
     public func unlockRogueImmutableLocks(for auditEntry: ProtectionAuditEntry) async -> Bool {
+        busyActionIDs.insert(auditEntry.id)
+        defer { busyActionIDs.remove(auditEntry.id) }
+
         let paths = auditEntry.lockedImmutablePaths.filter { !SafeTrashEngine.shared.isProtectedSystemPath($0) }
         guard !paths.isEmpty else { return false }
 
@@ -620,7 +857,7 @@ public final class StartupAndBackgroundService: ObservableObject {
         for p in paths {
             var st = stat()
             if lstat(p, &st) == 0 {
-                if (st.st_flags & sysMask) != 0 || p.hasPrefix("/Library/") {
+                if (st.st_flags & sysMask) != 0 || p.hasPrefix("/Library/") || st.st_uid != getuid() {
                     needsAdmin = true
                 } else if chflags(p, st.st_flags & ~userMask) != 0 {
                     needsAdmin = true
@@ -631,23 +868,27 @@ public final class StartupAndBackgroundService: ObservableObject {
         var ok = true
         if needsAdmin {
             let cmds = paths.map { "chflags -R nouchg,noschg,nouappnd,nosappnd \(SafeTrashEngine.shared.shellQuote($0))" }
-            ok = await SafeTrashEngine.runAdminShellCommandOnce(cmds.joined(separator: " && "))
+            ok = await SafeTrashEngine.runAdminShellCommandOnce(cmds.joined(separator: "\n"))
         }
-        await refreshAll()
+        await refreshAll(waitIfBusy: true)
         return ok
     }
 
     @MainActor
     public func terminateBackgroundProcess(_ procItem: RunningBackgroundProcess) async {
+        if procItem.isSystemExtension {
+            SMAppService.openSystemSettingsLoginItems()
+            return
+        }
         if let label = procItem.linkedLaunchdLabel,
            let matched = startupItems.first(where: { $0.label == label }) {
             _ = await setFrozenState(true, for: [matched])
             return
         }
-        if kill(procItem.pid, SIGTERM) != 0 {
-            _ = await SafeTrashEngine.runAdminShellCommandOnce("kill -TERM \(procItem.pid)")
+        if Darwin.kill(procItem.pid, SIGTERM) != 0 {
+            _ = await SafeTrashEngine.runAdminShellCommandOnce("kill -TERM \(procItem.pid) >/dev/null 2>&1 || true ; sleep 0.2 ; kill -KILL \(procItem.pid) >/dev/null 2>&1 || true")
         }
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        await refreshAll()
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        await refreshAll(waitIfBusy: true)
     }
 }

@@ -36,7 +36,9 @@ let package = Package(
             dependencies: ["MacLimparCore", "DeepUninstaller"],
             path: "Sources/StartupManager",
             linkerSettings: [
-                .linkedLibrary("sqlite3")
+                .linkedLibrary("sqlite3"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("ServiceManagement")
             ]
         ),
         .target(

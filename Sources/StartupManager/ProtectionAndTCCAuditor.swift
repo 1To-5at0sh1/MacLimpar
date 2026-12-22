@@ -28,11 +28,13 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
     public let hostAppPath: String?
     public let riskKind: ProtectionRiskKind
     public let hasProtectionOverride: Bool
+    public let isSystemExtension: Bool
     public let grantedServices: [String]
     public let rawServiceKeys: [String]
     public let linkedStartupLabels: [String]
     public let linkedPlistPaths: [String]
     public let activeBackgroundPIDs: [Int32]
+    public let nonSysExtBackgroundPIDs: [Int32]
     public let hasActiveAutostartOrKeepAlive: Bool
     public let lockedImmutablePaths: [String]
     public let humanExplanation: String
@@ -47,11 +49,13 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
         hostAppPath: String?,
         riskKind: ProtectionRiskKind,
         hasProtectionOverride: Bool,
+        isSystemExtension: Bool = false,
         grantedServices: [String],
         rawServiceKeys: [String],
         linkedStartupLabels: [String],
         linkedPlistPaths: [String] = [],
         activeBackgroundPIDs: [Int32] = [],
+        nonSysExtBackgroundPIDs: [Int32] = [],
         hasActiveAutostartOrKeepAlive: Bool,
         lockedImmutablePaths: [String],
         humanExplanation: String,
@@ -65,11 +69,13 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
         self.hostAppPath = hostAppPath
         self.riskKind = riskKind
         self.hasProtectionOverride = hasProtectionOverride
+        self.isSystemExtension = isSystemExtension
         self.grantedServices = grantedServices
         self.rawServiceKeys = rawServiceKeys
         self.linkedStartupLabels = linkedStartupLabels
         self.linkedPlistPaths = linkedPlistPaths
         self.activeBackgroundPIDs = activeBackgroundPIDs
+        self.nonSysExtBackgroundPIDs = nonSysExtBackgroundPIDs
         self.hasActiveAutostartOrKeepAlive = hasActiveAutostartOrKeepAlive
         self.lockedImmutablePaths = lockedImmutablePaths
         self.humanExplanation = humanExplanation
@@ -86,12 +92,22 @@ public struct ProtectionAuditEntry: Identifiable, Hashable, Codable {
         }
     }
 
+    /// True when MacLimpar can directly halt Launchd services or kill non-SIP helper processes via `停止並休眠`.
+    public var hasDirectFreezableTargets: Bool {
+        !linkedStartupLabels.isEmpty || !nonSysExtBackgroundPIDs.isEmpty
+    }
+
+    /// True when this entry has actual TCC.db rows (excluding `SystemExtension` pseudo-key).
+    public var hasTCCDatabaseGrants: Bool {
+        rawServiceKeys.contains { $0 != "SystemExtension" && $0 != "RogueImmutableFlag" }
+    }
+
     public var trashableConfigPaths: [String] {
         var combined = Set<String>()
-        for p in linkedPlistPaths where !SafeTrashEngine.shared.isProtectedSystemPath(p) {
+        for p in linkedPlistPaths where !SafeTrashEngine.shared.isProtectedSystemPath(p) && !p.contains(".app/Contents/") {
             combined.insert(p)
         }
-        for p in lockedImmutablePaths where !SafeTrashEngine.shared.isProtectedSystemPath(p) {
+        for p in lockedImmutablePaths where !SafeTrashEngine.shared.isProtectedSystemPath(p) && !p.contains(".app/Contents/") {
             combined.insert(p)
         }
         return Array(combined).sorted()
@@ -120,7 +136,8 @@ public struct ProtectionAuditResult {
 }
 
 /// Read-Only Auditor for macOS 27.3 `System & App Protection Override`, High-Privilege TCC Grants,
-/// Active System Extensions, Live Stealth Background Processes, Orphaned Ghost TCC Records, and Rogue `chflags` Self-Locks.
+/// Active System Extensions (e.g. OBS Camera Extension & Little Snitch Network Filter), App-Embedded `SMAppService` Daemons,
+/// Orphaned Ghost TCC Records, and Rogue `chflags` Self-Locks.
 public enum ProtectionAndTCCAuditor {
     private struct RawTCCGrant {
         let service: String
@@ -159,7 +176,9 @@ public enum ProtectionAndTCCAuditor {
             clientServices[grant.client] = cur
         }
 
-        // System Extensions
+        let sysExtBadge = L.tr("🧩 系统延伸核心 (SIP 托管)", "🧩 系統延伸核心 (SIP 託管)", "🧩 System Extension (SIP)")
+
+        // 1. Active System Extensions via `systemextensionsctl list`
         if let sysextOut = SafeSubprocessRunner.run(executable: "/usr/bin/systemextensionsctl", arguments: ["list"], timeoutSeconds: 3.0) {
             for line in sysextOut.components(separatedBy: .newlines) {
                 let lower = line.lowercased()
@@ -168,10 +187,9 @@ public enum ProtectionAndTCCAuditor {
                 if let bid = cols.first(where: { $0.contains(".") && !$0.hasPrefix("(") && !$0.hasPrefix("com.apple.") }) {
                     if isIgnoredSystemOrSelfClient(bid) { continue }
                     var cur = clientServices[bid] ?? (true, Set<String>(), [], true)
-                    let badge = L.tr("系统底层扩展 (System Extension)", "系統底層延伸功能 (System Extension)", "Active System Extension")
                     if !cur.rawServices.contains("SystemExtension") {
                         cur.rawServices.insert("SystemExtension")
-                        cur.labels.insert(badge, at: 0)
+                        cur.labels.insert(sysExtBadge, at: 0)
                     }
                     cur.hasOverride = true
                     clientServices[bid] = cur
@@ -179,13 +197,28 @@ public enum ProtectionAndTCCAuditor {
             }
         }
 
-        // Rogue `chflags uchg / schg` immutable locks
+        // 2. Also correlate any live `/Library/SystemExtensions/...` processes from `ps` (catches Camera Extensions like OBS!)
+        for proc in backgroundProcesses where proc.isSystemExtension {
+            let key = proc.systemExtensionBundleID ?? proc.name
+            if isIgnoredSystemOrSelfClient(key) { continue }
+            var cur = clientServices[key] ?? (key.contains("."), Set<String>(), [], true)
+            if !cur.rawServices.contains("SystemExtension") {
+                cur.rawServices.insert("SystemExtension")
+                cur.labels.insert(sysExtBadge, at: 0)
+            }
+            cur.hasOverride = true
+            clientServices[key] = cur
+        }
+
+        // 3. Rogue `chflags uchg / schg` immutable locks
         var immutableByClient: [String: Set<String>] = [:]
         let immutableMask = UInt32(UF_IMMUTABLE | SF_IMMUTABLE)
         for item in startupItems where item.channel != .userCrontab {
             var lockedForThisItem: [String] = []
             for candidatePath in [item.plistOrSourcePath, item.executablePath].compactMap({ $0 }) {
-                if userTombstonePaths.contains(candidatePath) { continue }
+                if userTombstonePaths.contains(candidatePath) || AntiResurrectionStore.isMacLimparTombstoneFile(path: candidatePath) {
+                    continue
+                }
                 var st = stat()
                 if lstat(candidatePath, &st) == 0 && (st.st_flags & immutableMask) != 0 {
                     lockedForThisItem.append(candidatePath)
@@ -212,18 +245,35 @@ public enum ProtectionAndTCCAuditor {
 
             let matchedApp: InstalledAppBundle? = {
                 if info.isBundleID {
-                    return installedApps.first {
+                    // Prefer longest prefix match (e.g. `com.obsproject.obs-studio.mac-camera-extension` -> `com.obsproject.obs-studio`)
+                    let candidates = installedApps.filter {
                         let bid = $0.bundleID.lowercased()
                         return bid == lowerClient || lowerClient.hasPrefix(bid + ".") || bid.hasPrefix(lowerClient + ".")
                     }
+                    return candidates.max(by: { $0.bundleID.count < $1.bundleID.count })
+                        ?? installedApps.first {
+                            // Also match shared vendor reverse-DNS prefix (`at.obdev.littlesnitch.*`)
+                            let bidParts = $0.bundleID.lowercased().split(separator: ".")
+                            let cliParts = lowerClient.split(separator: ".")
+                            return bidParts.count >= 3 && cliParts.count >= 3 && bidParts.prefix(3) == cliParts.prefix(3)
+                        }
                 } else {
                     return installedApps.first { client.hasPrefix($0.appURL.path + "/") || client == $0.appURL.path }
                 }
             }()
 
+            let clientPrefix3: String? = {
+                let parts = lowerClient.split(separator: ".")
+                guard parts.count >= 3 else { return nil }
+                return parts.prefix(3).joined(separator: ".")
+            }()
+
             let linkedStartups: [StartupServiceItem] = startupItems.filter { st in
                 let stLabel = st.label.lowercased()
                 if stLabel == lowerClient || stLabel.hasPrefix(lowerClient + ".") || lowerClient.hasPrefix(stLabel + ".") {
+                    return true
+                }
+                if let p3 = clientPrefix3, stLabel.hasPrefix(p3 + ".") || stLabel == p3 {
                     return true
                 }
                 if let app = matchedApp {
@@ -242,24 +292,43 @@ public enum ProtectionAndTCCAuditor {
             }
 
             let removablePlistPaths: [String] = linkedStartups
-                .filter { $0.channel != .embeddedLoginItem && $0.channel != .userCrontab && FileManager.default.fileExists(atPath: $0.plistOrSourcePath) }
+                .filter { $0.hasStandaloneTrashablePlist && FileManager.default.fileExists(atPath: $0.plistOrSourcePath) }
                 .map { $0.plistOrSourcePath }
 
-            // Match live background processes running right now in RAM!
-            var runningPIDSet = Set<Int32>()
+            var allPIDSet = Set<Int32>()
+            var killablePIDSet = Set<Int32>()
+            var hasSysExtProcess = info.rawServices.contains("SystemExtension")
+
             for st in linkedStartups {
-                if let pid = st.runningPID, pid > 0 { runningPIDSet.insert(pid) }
-            }
-            for proc in backgroundProcesses {
-                if let app = matchedApp, proc.executablePath.hasPrefix(app.appURL.path + "/") {
-                    runningPIDSet.insert(proc.pid)
-                } else if let v = vendorHint, proc.vendorGroupTitle == v.app {
-                    runningPIDSet.insert(proc.pid)
-                } else if proc.executablePath.lowercased().contains(lowerClient) {
-                    runningPIDSet.insert(proc.pid)
+                if let pid = st.runningPID, pid > 0 {
+                    allPIDSet.insert(pid)
+                    killablePIDSet.insert(pid)
                 }
             }
-            let livePIDs = Array(runningPIDSet).sorted()
+
+            for proc in backgroundProcesses {
+                let procLower = proc.executablePath.lowercased()
+                let sysExtBID = proc.systemExtensionBundleID?.lowercased() ?? ""
+                let matchesThisEntry: Bool = {
+                    if sysExtBID == lowerClient { return true }
+                    if let p3 = clientPrefix3, (sysExtBID.hasPrefix(p3 + ".") || procLower.contains(p3)) { return true }
+                    if let app = matchedApp, proc.executablePath.hasPrefix(app.appURL.path + "/") { return true }
+                    if let v = vendorHint, proc.vendorGroupTitle == v.app { return true }
+                    if procLower.contains(lowerClient) { return true }
+                    return false
+                }()
+                if matchesThisEntry {
+                    allPIDSet.insert(proc.pid)
+                    if proc.isSystemExtension {
+                        hasSysExtProcess = true
+                    } else {
+                        killablePIDSet.insert(proc.pid)
+                    }
+                }
+            }
+
+            let livePIDs = Array(allPIDSet).sorted()
+            let nonSysExtPIDs = Array(killablePIDSet).sorted()
 
             let activeStartups = linkedStartups.filter {
                 !$0.isFrozenByMacLimpar && ($0.runAtLoad || $0.keepAlive || $0.runningPID != nil)
@@ -268,7 +337,7 @@ public enum ProtectionAndTCCAuditor {
             let lockedPaths = Array(immutableByClient[client] ?? []).sorted()
 
             let existsOnDisk: Bool = {
-                if matchedApp != nil || !livePIDs.isEmpty { return true }
+                if matchedApp != nil || !livePIDs.isEmpty || hasSysExtProcess { return true }
                 if !info.isBundleID { return FileManager.default.fileExists(atPath: client) }
                 if linkedStartups.contains(where: {
                     if let exe = $0.executablePath, FileManager.default.fileExists(atPath: exe) { return true }
@@ -280,7 +349,12 @@ public enum ProtectionAndTCCAuditor {
             }()
 
             let displayTitle: String = {
-                if let app = matchedApp { return app.name }
+                if let app = matchedApp {
+                    if hasSysExtProcess && lowerClient != app.bundleID.lowercased() {
+                        return "\(app.name) (\(client))"
+                    }
+                    return app.name
+                }
                 if let v = vendorHint { return v.app }
                 if !info.isBundleID { return URL(fileURLWithPath: client).lastPathComponent }
                 return client
@@ -300,6 +374,22 @@ public enum ProtectionAndTCCAuditor {
             }()
 
             let explanation: String = {
+                if hasSysExtProcess {
+                    if !linkedStartups.isEmpty || !nonSysExtPIDs.isEmpty {
+                        return L.tr(
+                            "含 macOS 系统延伸核心（受 SIP 保护，强杀会秒复活）及 \(linkedStartups.count) 个守护服务：点【停止并休眠】可停掉守护服务，再点【延伸开关 ↗】关闭延伸开关即可彻底停驻。",
+                            "含 macOS 系統延伸核心（受 SIP 保護，強殺會秒復活）及 \(linkedStartups.count) 個守護服務：點【停止並休眠】可停掉守護服務，再點【延伸開關 ↗】關閉延伸開關即可徹底停駐。",
+                            "Includes a SIP-managed System Extension plus \(linkedStartups.count) daemon(s): click Stop & Freeze for daemons, and Extensions ↗ to toggle off the System Extension."
+                        )
+                    } else {
+                        return L.tr(
+                            "此为 macOS 系统延伸核心（如 OBS 虚拟摄像头／网络过滤，受 SIP 锁死无独立 plist）；点右侧【延伸开关 ↗】关闭其开关即可永久停止常驻，不影响主软件使用！",
+                            "此為 macOS 系統延伸核心（如 OBS 虛擬攝影機／網路過濾，受 SIP 鎖死無獨立 plist）；點右側【延伸開關 ↗】關閉其開關即可永久停止常駐，不影響主軟體使用！",
+                            "macOS SIP-managed System Extension (e.g. Virtual Camera / Network Filter); click Extensions ↗ to toggle OFF permanent background residence without deleting the app!"
+                        )
+                    }
+                }
+
                 switch risk {
                 case .overrideWithAutostart:
                     if !livePIDs.isEmpty {
@@ -336,13 +426,15 @@ public enum ProtectionAndTCCAuditor {
                 }
             }()
 
-            let advice = L.tr(
-                "【停止并休眠】立即终止后台偷跑进程并禁止开机自启；【撤销权限】调用官方 tccutil 撤销特权；左侧打勾可将自启配置文件移入垃圾桶。",
-                "【停止並休眠】立即終止背景偷跑行程並禁止開機自啟；【撤銷權限】呼叫官方 tccutil 撤銷特權；左側打勾可將自啟設定檔移入垃圾桶。",
-                "Stop & Freeze kills active background PIDs and disables autostart; Revoke resets TCC grants; Checkbox stages startup plists to Trash."
-            )
+            let advice = hasSysExtProcess
+                ? L.tr("macOS 系统延伸功能 (/Library/SystemExtensions) 受内核 SIP 保护，无法打勾直删或用 kill 杀死；点击【延伸开关 ↗】在“登录项与延伸功能”中关掉开关即可彻底停止后台常驻。",
+                       "macOS 系統延伸功能 (/Library/SystemExtensions) 受核心 SIP 保護，無法打勾直刪或用 kill 殺死；點擊【延伸開關 ↗】在「登入項目與延伸功能」中關掉開關即可徹底停止背景常駐。",
+                       "System Extensions in /Library/SystemExtensions are SIP-protected and auto-respawn if killed; toggle them OFF in System Settings > Login Items & Extensions.")
+                : L.tr("【停止并休眠】立即终止后台偷跑进程并禁止开机自启；【撤销权限】调用官方 tccutil 撤销特权；如有独立 plist 可在左侧打勾移入垃圾桶。",
+                       "【停止並休眠】立即終止背景偷跑行程並禁止開機自啟；【撤銷權限】呼叫官方 tccutil 撤銷特權；如有獨立 plist 可在左側打勾移入垃圾桶。",
+                       "Stop & Freeze halts active daemons/PIDs; Revoke resets TCC grants; Checkbox stages standalone startup plists to Trash.")
 
-            let aliases = ([displayTitle, client] + (vendorHint?.aliases ?? []) + ["override", "tcc", "protection", "越权", "越權", "自保", "幽灵", "幽靈"])
+            let aliases = ([displayTitle, client] + (vendorHint?.aliases ?? []) + ["override", "tcc", "protection", "sysext", "extension", "越权", "越權", "自保", "幽灵", "幽靈"])
 
             results.append(ProtectionAuditEntry(
                 id: client,
@@ -352,11 +444,13 @@ public enum ProtectionAndTCCAuditor {
                 hostAppPath: matchedApp?.appURL.path,
                 riskKind: risk,
                 hasProtectionOverride: info.hasOverride,
+                isSystemExtension: hasSysExtProcess,
                 grantedServices: info.labels,
                 rawServiceKeys: Array(info.rawServices).sorted(),
                 linkedStartupLabels: linkedStartups.map { $0.label },
                 linkedPlistPaths: removablePlistPaths,
                 activeBackgroundPIDs: livePIDs,
+                nonSysExtBackgroundPIDs: nonSysExtPIDs,
                 hasActiveAutostartOrKeepAlive: hasActiveBG,
                 lockedImmutablePaths: lockedPaths,
                 humanExplanation: explanation,

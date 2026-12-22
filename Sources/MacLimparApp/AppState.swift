@@ -12,12 +12,14 @@ public struct TrashCompletionSummary: Equatable {
     public let freedBytes: Int64
     public let skippedCount: Int
     public let unlockedCount: Int
+    public let skippedPaths: [String]
 
-    public init(movedCount: Int, freedBytes: Int64, skippedCount: Int, unlockedCount: Int) {
+    public init(movedCount: Int, freedBytes: Int64, skippedCount: Int, unlockedCount: Int, skippedPaths: [String] = []) {
         self.movedCount = movedCount
         self.freedBytes = freedBytes
         self.skippedCount = skippedCount
         self.unlockedCount = unlockedCount
+        self.skippedPaths = skippedPaths
     }
 }
 
@@ -467,7 +469,8 @@ public final class AppState: ObservableObject {
                 movedCount: result.movedCount,
                 freedBytes: result.freedBytes,
                 skippedCount: result.failures.count,
-                unlockedCount: result.unlockedImmutableCount
+                unlockedCount: result.unlockedImmutableCount,
+                skippedPaths: result.failures.map { $0.path }
             )
         }
     }

@@ -963,7 +963,16 @@ public struct StartupBackgroundView: View {
                         HStack(spacing: 6) {
                             Text("\(proc.name) — \(proc.vendorGroupTitle)")
                                 .font(.system(size: 13, weight: .semibold))
-                            if proc.hasKeepAliveLock {
+                            if proc.isSystemExtension {
+                                HoverExplainBadge(
+                                    label: L.tr("🧩 系统延伸 (SIP)", "🧩 系統延伸 (SIP)", "🧩 System Extension"),
+                                    color: MacLimparTheme.amberGold,
+                                    tooltipTitle: L.tr("macOS 内核托管的系统延伸功能", "macOS 核心託管的系統延伸功能", "SIP-Managed System Extension"),
+                                    tooltipBody: L.tr("如 OBS 虚拟摄像头或 Little Snitch 网络过滤：强杀会 0.1 秒复活，点右侧【延伸开关 ↗】在系统设置中关闭开关即可永久停驻！",
+                                                      "如 OBS 虛擬攝影機或 Little Snitch 網路過濾：強殺會 0.1 秒復活，點右側【延伸開關 ↗】在系統設定中關閉開關即可永久停駐！",
+                                                      "Managed by sysextd under SIP; click Extensions ↗ to toggle OFF permanently without deleting the app.")
+                                )
+                            } else if proc.hasKeepAliveLock {
                                 HoverExplainBadge(
                                     label: L.tr("KeepAlive 保活锁", "KeepAlive 保活鎖", "KeepAlive"),
                                     color: MacLimparTheme.coralAlert,
@@ -981,8 +990,19 @@ public struct StartupBackgroundView: View {
                     Spacer()
                     Text(String(format: "CPU %.1f%% · %.1f MB", proc.cpuPercent, proc.memoryMB))
                         .font(.caption.monospacedDigit())
-                    Button(proc.hasKeepAliveLock ? L.tr("停止并休眠", "停止並休眠", "Stop & Freeze") : L.tr("立即停止", "立即停止", "Stop Now")) {
-                        Task { await service.terminateBackgroundProcess(proc) }
+
+                    if proc.isSystemExtension {
+                        Button(L.tr("延伸开关 ↗", "延伸開關 ↗", "Extensions ↗")) {
+                            prefs.openSystemLoginItemsSettings()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(MacLimparTheme.azulejoBlue)
+                        .controlSize(.small)
+                    } else {
+                        Button(proc.hasKeepAliveLock ? L.tr("停止并休眠", "停止並休眠", "Stop & Freeze") : L.tr("立即停止", "立即停止", "Stop Now")) {
+                            Task { await service.terminateBackgroundProcess(proc) }
+                        }
+                        .controlSize(.small)
                     }
                 }
                 .padding(.vertical, 6)
@@ -1150,45 +1170,68 @@ public struct StartupBackgroundView: View {
             Spacer()
 
             HStack(spacing: 6) {
-                if !entry.lockedImmutablePaths.isEmpty {
-                    Button(L.tr("解锁自保", "解鎖自保", "Unlock")) {
-                        Task {
-                            let ok = await service.unlockRogueImmutableLocks(for: entry)
-                            appState.statusBanner = ok
-                                ? L.tr("已解除 \(entry.displayTitle) 防删锁。", "已解除 \(entry.displayTitle) 防刪鎖。", "Unlocked \(entry.displayTitle).")
-                                : L.tr("解除已取消。", "解除已取消。", "Cancelled.")
-                        }
+                if service.busyActionIDs.contains(entry.id) {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(L.tr("执行中...", "執行中...", "Working..."))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
-                    .controlSize(.small)
-                }
-
-                if entry.hasActiveAutostartOrKeepAlive || !entry.activeBackgroundPIDs.isEmpty {
-                    Button(L.tr("停止并休眠", "停止並休眠", "Stop & Freeze")) {
-                        Task {
-                            let ok = await service.stopAndFreezeAuditEntry(entry)
-                            if ok {
-                                appState.statusBanner = L.tr(
-                                    "已终止 \(entry.displayTitle) 的后台进程并休眠其开机自启。",
-                                    "已終止 \(entry.displayTitle) 的背景行程並休眠其開機自啟。",
-                                    "Stopped background processes & froze autostart for \(entry.displayTitle)."
-                                )
+                    .padding(.horizontal, 6)
+                } else {
+                    if !entry.lockedImmutablePaths.isEmpty {
+                        Button(L.tr("解锁自保", "解鎖自保", "Unlock")) {
+                            Task {
+                                let ok = await service.unlockRogueImmutableLocks(for: entry)
+                                appState.statusBanner = ok
+                                    ? L.tr("已解除 \(entry.displayTitle) 防删锁。", "已解除 \(entry.displayTitle) 防刪鎖。", "Unlocked \(entry.displayTitle).")
+                                    : L.tr("解除已取消。", "解除已取消。", "Cancelled.")
                             }
                         }
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(MacLimparTheme.amberGold)
-                    .controlSize(.small)
-                }
 
-                if entry.isBundleIDClient {
-                    Button(L.tr("撤销权限", "撤銷權限", "Revoke")) {
-                        Task {
-                            let msg = await service.resetTCCPermissions(for: entry)
-                            appState.statusBanner = msg
+                    if entry.hasDirectFreezableTargets {
+                        Button(L.tr("停止并休眠", "停止並休眠", "Stop & Freeze")) {
+                            Task {
+                                let msg = await service.stopAndFreezeAuditEntry(entry)
+                                appState.statusBanner = msg
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
+                        .tint(MacLimparTheme.amberGold)
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
-                    .help(L.tr("调用 tccutil 撤销该软件的保护覆写与隐私授权", "呼叫 tccutil 撤銷該軟體的保護覆寫與隱私授權", "Revoke TCC permissions via tccutil"))
+
+                    if entry.isSystemExtension {
+                        Button(L.tr("延伸开关 ↗", "延伸開關 ↗", "Extensions ↗")) {
+                            prefs.openSystemLoginItemsSettings()
+                            appState.statusBanner = L.tr(
+                                "已打开【登录项与延伸功能】：关掉 \(entry.displayTitle) 的延伸/后台开关即可彻底停止常驻（不影响主程序使用）！",
+                                "已打開【登入項目與延伸功能】：關掉 \(entry.displayTitle) 的延伸/背景開關即可徹底停止常駐（不影響主程式使用）！",
+                                "Opened Login Items & Extensions: toggle OFF \(entry.displayTitle) to stop permanent residence!"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(MacLimparTheme.azulejoBlue)
+                        .controlSize(.small)
+                        .help(L.tr("打开系统设置 -> 通用 -> 登录项与延伸功能，关闭摄像头/网络系统延伸开关",
+                                   "打開系統設定 -> 一般 -> 登入項目與延伸功能，關閉攝影機/網路系統延伸開關",
+                                   "Open System Settings > General > Login Items & Extensions"))
+                    }
+
+                    if entry.hasTCCDatabaseGrants && entry.isBundleIDClient {
+                        Button(L.tr("撤销权限", "撤銷權限", "Revoke")) {
+                            Task {
+                                let msg = await service.resetTCCPermissions(for: entry)
+                                appState.statusBanner = msg
+                            }
+                        }
+                        .controlSize(.small)
+                        .help(L.tr("调用 tccutil 撤销隐私授权（若受 SIP 锁死将为您打开系统隐私设置）",
+                                   "呼叫 tccutil 撤銷隱私授權（若受 SIP 鎖死將為您打開系統隱私設定）",
+                                   "Revoke TCC permissions (opens System Settings if SIP-locked)"))
+                    }
                 }
             }
         }
@@ -1239,9 +1282,7 @@ public struct StartupBackgroundView: View {
     }
 
     private func startupItemRow(_ item: StartupServiceItem) -> some View {
-        let canTrashPlist = FileManager.default.fileExists(atPath: item.plistOrSourcePath)
-            && item.channel != .embeddedLoginItem
-            && item.channel != .userCrontab
+        let canTrashPlist = item.hasStandaloneTrashablePlist && FileManager.default.fileExists(atPath: item.plistOrSourcePath)
         let isCheckedInCart = canTrashPlist && appState.isPathSelectedInCart(item.plistOrSourcePath)
 
         return HStack(spacing: 12) {
@@ -1275,10 +1316,13 @@ public struct StartupBackgroundView: View {
                 .buttonStyle(.plain)
                 .help(L.tr("打勾＝将该启动配置文件加入购物车移入垃圾桶（彻底拔除自启）", "打勾＝將該啟動設定檔加入購物車移入垃圾桶（徹底拔除自啟）", "Check to move this startup .plist to Trash"))
             } else {
-                Image(systemName: "minus.circle")
-                    .font(.title3)
-                    .foregroundColor(.secondary.opacity(0.22))
-                    .padding(4)
+                Image(systemName: "cube.box")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary.opacity(0.45))
+                    .padding(6)
+                    .help(L.tr("内嵌于 .app 主程序包内部（不可单删文件以免破坏签名；请用右侧【停止并休眠】停用，或到卸载页整套移除主程序）",
+                               "內嵌於 .app 主程式包內部（不可單刪檔案以免破壞簽章；請用右側【停止並休眠】停用，或到移除頁整套移除主程式）",
+                               "Bundled inside .app (cannot delete single plist; use Stop & Freeze on the right or uninstall the whole .app)"))
             }
 
             RealFileIconView(path: item.executablePath ?? item.plistOrSourcePath, hostAppPath: item.hostAppPath, size: 26)
