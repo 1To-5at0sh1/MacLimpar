@@ -1,0 +1,25 @@
+# macOS & Finder
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# SwiftPM & Xcode Build Artifacts
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcodeproj
+*.xcworkspace
+
+# Packaged Release Outputs (uploaded via GitHub Releases, never committed to git)
+dist/
+*.dmg
+*.pkg
+*.app
+
+# Local Runtime SQLite & Temporary Files
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.tmp
