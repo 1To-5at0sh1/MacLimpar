@@ -577,9 +577,9 @@ public struct PreviewTrashFooterBar: View {
                         "💡 本頁提示：勾選快取僅清理暫存檔，不會遺失個人文稿與帳號密碼。",
                         "💡 Tip: Checked caches never delete personal documents or saved passwords.")
         case .deepUninstaller:
-            return L.tr("💡 本页提示：左侧打勾可多选多款软件一并卸载；点软件名可在右侧增减关联数据。",
-                        "💡 本頁提示：左側打勾可多選多款軟體一併移除；點軟體名可在右側增減關聯資料。",
-                        "💡 Tip: Check multiple apps on the left to uninstall together; click a name to tweak files.")
+            return L.tr("💡 本页提示：左侧打勾或点购物车加号会自动在右侧后台归集全部 18 类周边残留，可自由切页无需干等。",
+                        "💡 本頁提示：左側打勾或點購物車加號會自動在右側背景歸集全部 18 類周邊殘留，可自由切頁無需乾等。",
+                        "💡 Tip: Checking an app or clicking + gathers all 18 leftover locations in the background while you browse.")
         case .startupAndBg:
             return L.tr("💡 本页提示：打勾结算＝将自启配置文件移入垃圾桶真删除；若软件偶尔还要用，请点右侧【停止并休眠】。",
                         "💡 本頁提示：打勾結算＝將自啟設定檔移入垃圾桶真刪除；若軟體偶爾還要用，請點右側【停止並休眠】。",

@@ -35,6 +35,11 @@ public struct TrashCompletionSummary: Equatable {
     }
 }
 
+private struct GatherMergeOutcome {
+    let count: Int
+    let bytes: Int64
+}
+
 public enum AppCartCheckState {
     case none
     case partial
@@ -192,18 +197,24 @@ public final class AppState: ObservableObject {
             previewPool.append(mainCandidate)
         }
 
-        // 2. Also mark any already-discovered exact caches/plists for this app as checked
+        // 2. Mark all already-discovered non-clone, non-tombstone peripheral leftovers for this app as checked
         for idx in previewPool.indices {
+            let p = previewPool[idx].url.path
             if previewPool[idx].hostAppPath == appPath &&
-               previewPool[idx].confidence == .safeExact &&
-               !previewPool[idx].isAPFSClone {
+               !previewPool[idx].isAPFSClone &&
+               !AntiResurrectionStore.shared.isPathLocked(p) {
                 previewPool[idx].isSelected = true
             }
         }
     }
 
     /// Safely merges async-discovered associated files for `appPath` WITHOUT `Dictionary(uniqueKeysWithValues:)` duplicate-key traps!
-    public func mergeDiscoveredAppPlan(_ plan: [CleanupCandidate], forAppPath appPath: String, autoCheckExactItems: Bool) {
+    public func mergeDiscoveredAppPlan(
+        _ plan: [CleanupCandidate],
+        forAppPath appPath: String,
+        autoCheckExactItems: Bool,
+        forceCheckAllNonClones: Bool = false
+    ) {
         let incomingPaths = Set(plan.map { $0.url.path })
 
         // Prune only UNCHECKED non-orphan items belonging to OTHER previously browsed apps
@@ -218,31 +229,51 @@ public final class AppState: ObservableObject {
 
         for raw in plan {
             let p = raw.url.path
+            let isTombstone = AntiResurrectionStore.shared.isPathLocked(p) || AntiResurrectionStore.isMacLimparTombstoneFile(path: p)
+            let shouldSelect: Bool = {
+                if isTombstone || raw.isAPFSClone { return false }
+                if forceCheckAllNonClones { return true }
+                if autoCheckExactItems { return raw.isSelected || raw.confidence == .safeExact }
+                return false
+            }()
+
             if let existingIdx = previewPool.firstIndex(where: { $0.url.path == p }) {
-                if autoCheckExactItems && raw.confidence == .safeExact && !raw.isAPFSClone {
-                    previewPool[existingIdx].isSelected = true
+                if forceCheckAllNonClones || autoCheckExactItems {
+                    previewPool[existingIdx].isSelected = shouldSelect
                 }
             } else {
                 var copy = raw
-                if autoCheckExactItems {
-                    copy.isSelected = (raw.confidence == .safeExact && !raw.isAPFSClone)
-                } else {
-                    copy.isSelected = false
-                }
+                copy.isSelected = shouldSelect
                 previewPool.append(copy)
+            }
+        }
+    }
+
+    public func setAllFocusedAppItemsChecked(appPath: String, checked: Bool) {
+        for idx in previewPool.indices {
+            let item = previewPool[idx]
+            if item.categoryKey != "Orphaned Leftovers" && (item.hostAppPath == appPath || item.url.path == appPath) {
+                if checked {
+                    let locked = AntiResurrectionStore.shared.isPathLocked(item.url.path)
+                    previewPool[idx].isSelected = (!item.isAPFSClone && !locked)
+                } else {
+                    previewPool[idx].isSelected = false
+                }
             }
         }
     }
 
     public func appCartCheckState(appPath: String) -> AppCartCheckState {
         let related = previewPool.filter {
-            $0.hostAppPath == appPath || $0.url.path == appPath
+            $0.categoryKey != "Orphaned Leftovers" &&
+            ($0.hostAppPath == appPath || $0.url.path == appPath) &&
+            !$0.isAPFSClone &&
+            !AntiResurrectionStore.shared.isPathLocked($0.url.path)
         }
         let checked = related.filter { $0.isSelected }
         if checked.isEmpty { return .none }
         let mainChecked = checked.contains { $0.url.path == appPath }
-        let exactTotal = related.filter { $0.confidence == .safeExact }.count
-        if mainChecked && checked.count >= max(1, exactTotal) {
+        if mainChecked && checked.count >= max(1, related.count) {
             return .full
         }
         return .partial
@@ -344,132 +375,285 @@ public final class AppState: ObservableObject {
         NSWorkspace.shared.open(trashURL)
     }
 
-    /// Beginner 1-Click All-In-One Vendor Suite Collector ("一键全套清理"):
-    /// Sweeps matching `.app` bundle(s), all 18 user/system leftover directories, orphaned files, and live/vaulted startup `.plist`s
-    /// into the Cleanup Shopping Cart in one click, and opens the Cart Drawer immediately!
-    public func oneClickGatherFullVendorSuiteToCart(
+    public static func suiteGatherJobKey(for identifier: String) -> String {
+        var h: UInt64 = 1469598103934665603
+        for b in identifier.lowercased().utf8 {
+            h ^= UInt64(b)
+            h &*= 1099511628211
+        }
+        return "gather.suite.\(String(h, radix: 16))"
+    }
+
+    /// Enqueues non-blocking background discovery of an installed app's 18-directory leftovers into `BackgroundTaskCenter`
+    /// so a live progress bar appears in the right-hand `后台任务与排期` panel and tab switching is never interrupted!
+    public func enqueueAppLeftoverDiscovery(
+        for app: InstalledAppBundle,
+        autoCheckIntoCart: Bool,
+        forceCheckAll: Bool = false
+    ) {
+        let L = LocalizationManager.shared
+        if !showRightMissionControl && (autoCheckIntoCart || forceCheckAll) {
+            showRightMissionControl = true
+        }
+        let cachedApps = DeepUninstallerViewModel.shared.apps.filter { FileManager.default.fileExists(atPath: $0.appURL.path) }
+        let targetPath = app.appURL.path
+        let jobKey = forceCheckAll ? Self.suiteGatherJobKey(for: targetPath) : "inspect.app.\(targetPath)"
+
+        BackgroundTaskCenter.shared.enqueue(
+            key: jobKey,
+            module: .deepUninstaller,
+            title: forceCheckAll
+                ? L.tr("全套归集：\(app.name)", "全套歸集：\(app.name)", "Full Suite: \(app.name)")
+                : L.tr("检索关联残留：\(app.name)", "檢索關聯殘留：\(app.name)", "Scan Leftovers: \(app.name)"),
+            initialStep: L.tr("正在扫描 18 个系统与用户目录...", "正在掃描 18 個系統與使用者目錄...", "Scanning 18 system & user directories...")
+        ) { reporter in
+            let allInstalled: [InstalledAppBundle]
+            if !cachedApps.isEmpty {
+                allInstalled = cachedApps
+            } else {
+                allInstalled = await DeepUninstallerService.shared.discoverInstalledApps(reporter: reporter)
+                if !reporter.isCancelled {
+                    await DeepUninstallerViewModel.shared.persistInstalledApps(allInstalled)
+                }
+            }
+            if reporter.isCancelled {
+                return L.tr("已取消", "已取消", "Cancelled")
+            }
+
+            let plan = await DeepUninstallerService.shared.buildUninstallPlan(
+                for: app,
+                allInstalled: allInstalled,
+                reporter: reporter
+            )
+            if reporter.isCancelled {
+                return L.tr("已取消", "已取消", "Cancelled")
+            }
+
+            let summaryCount = await MainActor.run { () -> Int in
+                let shouldCheck = forceCheckAll || (autoCheckIntoCart && AppState.shared.isPathSelectedInCart(targetPath))
+                AppState.shared.mergeDiscoveredAppPlan(
+                    plan,
+                    forAppPath: targetPath,
+                    autoCheckExactItems: shouldCheck,
+                    forceCheckAllNonClones: forceCheckAll
+                )
+                let checkedNow = AppState.shared.previewPool.filter {
+                    ($0.hostAppPath == targetPath || $0.url.path == targetPath) && $0.isSelected
+                }
+                if forceCheckAll || shouldCheck {
+                    let sz = ByteCountFormatter.string(
+                        fromByteCount: checkedNow.filter { !$0.isAPFSClone }.reduce(0) { $0 + $1.physicalBytes },
+                        countStyle: .file
+                    )
+                    AppState.shared.statusBanner = L.tr(
+                        "🎯 已归集「\(app.name)」主程序及全部周边残留共 \(checkedNow.count) 项 (\(sz)) 入购物车！点底部购物车即可核对或结算。",
+                        "🎯 已歸集「\(app.name)」主程式及全部周邊殘留共 \(checkedNow.count) 項 (\(sz)) 入購物車！點底部購物車即可核對或結算。",
+                        "🎯 Gathered \(checkedNow.count) items (\(sz)) for \(app.name) into Cleanup Cart!"
+                    )
+                }
+                return (forceCheckAll || shouldCheck) ? checkedNow.count : plan.count
+            }
+
+            let totalBytes = plan.filter { !$0.isAPFSClone }.reduce(Int64(0)) { $0 + $1.physicalBytes }
+            let szStr = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+            return forceCheckAll
+                ? L.tr("已入车 \(summaryCount) 项 (\(szStr)) · 点此查看购物车", "已入車 \(summaryCount) 項 (\(szStr)) · 點此查看購物車", "\(summaryCount) in Cart (\(szStr)) · Click to review")
+                : L.tr("共 \(plan.count) 项关联文件 (\(szStr))", "共 \(plan.count) 項關聯檔案 (\(szStr))", "\(plan.count) associated items (\(szStr))")
+        }
+    }
+
+    /// Beginner 1-Click All-In-One Vendor Suite Collector ("一键全套归集 / 一键全套清理") — Background Task Edition!
+    /// - Runs asynchronously inside `BackgroundTaskCenter` with a live progress bar in the right-hand `后台任务与排期` panel!
+    /// - Reuses cached installed apps (`0.001s` instant lookup instead of re-scanning 100+ apps!) and NEVER blocks switching tabs!
+    public func enqueueOneClickGatherFullVendorSuite(
         vendorTitle: String,
         hostAppPaths: [String],
         identifiers: [String],
-        startupItems: [StartupServiceItem]
-    ) async {
-        guard !isBusy else { return }
-        isBusy = true
+        startupItems: [StartupServiceItem],
+        originModule: ModuleIdentifier = .deepUninstaller
+    ) {
         let L = LocalizationManager.shared
+        if !showRightMissionControl {
+            showRightMissionControl = true
+        }
+        let uniqueKeySeed = ([vendorTitle] + hostAppPaths + identifiers.prefix(3)).joined(separator: "|")
+        let jobKey = Self.suiteGatherJobKey(for: uniqueKeySeed)
+
+        let cachedAppsSnapshot = DeepUninstallerViewModel.shared.apps.filter { FileManager.default.fileExists(atPath: $0.appURL.path) }
+        let liveStartupsSnapshot = startupItems.isEmpty
+            ? StartupAndBackgroundService.shared.startupItems.filter { st in
+                if hostAppPaths.contains(where: { !$0.isEmpty && st.hostAppPath == $0 }) { return true }
+                if st.vendorGroupTitle.lowercased() == vendorTitle.lowercased() { return true }
+                let lowLabel = st.label.lowercased()
+                return identifiers.contains { raw in
+                    let r = raw.lowercased()
+                    return r.count >= 4 && (lowLabel.contains(r) || r.contains(lowLabel))
+                }
+            }
+            : startupItems
+
         statusBanner = L.tr(
-            "正在一键归集「\(vendorTitle)」的主程序、后台服务与全盘残留...",
-            "正在一鍵歸集「\(vendorTitle)」的主程式、背景服務與全盤殘留...",
-            "Gathering full app, background services & leftovers for \(vendorTitle)..."
+            "⏳ 已加入右侧后台队列：正在归集「\(vendorTitle)」全部周边残留（可自由切换页面）...",
+            "⏳ 已加入右側背景佇列：正在歸集「\(vendorTitle)」全部周邊殘留（可自由切換頁面）...",
+            "⏳ Queued in right panel: gathering all leftovers for \(vendorTitle) (feel free to switch tabs)..."
         )
-        defer { isBusy = false }
 
-        let allInstalled = await DeepUninstallerService.shared.discoverInstalledApps()
-        let hostSet = Set(hostAppPaths.filter { !$0.isEmpty })
-        let lowerIDs = Set(identifiers.map { $0.lowercased() }.filter { !$0.isEmpty })
-        let reversePrefixes: Set<String> = Set(
-            lowerIDs.compactMap { raw -> String? in
-                let parts = raw.split(separator: ".")
-                guard parts.count >= 3 else { return nil }
-                return parts.prefix(3).joined(separator: ".")
-            }
-        )
-        let vendorCompact = vendorTitle.lowercased().replacingOccurrences(of: " ", with: "")
-
-        let matchedApps = allInstalled.filter { app in
-            if hostSet.contains(app.appURL.path) { return true }
-            let bid = app.bundleID.lowercased()
-            if lowerIDs.contains(bid) { return true }
-            if reversePrefixes.contains(where: { bid.hasPrefix($0) }) { return true }
-            if let known = HumanKnowledgeBase.matchVendor(identifierOrPath: app.bundleID),
-               known.app.lowercased() == vendorTitle.lowercased() {
-                return true
-            }
-            let appNameCompact = app.name.lowercased().replacingOccurrences(of: " ", with: "")
-            if vendorCompact.count >= 4 && appNameCompact.count >= 4 &&
-               (vendorCompact.contains(appNameCompact) || appNameCompact.contains(vendorCompact)) {
-                return true
-            }
-            return false
-        }
-
-        var gathered: [CleanupCandidate] = []
-
-        // 1. Gather full 18-directory uninstall plans for all matching installed .app bundles
-        for app in matchedApps {
-            let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allInstalled)
-            for var cand in plan {
-                if !cand.isAPFSClone {
-                    cand.isSelected = true
-                }
-                gathered.append(cand)
-            }
-        }
-
-        // 2. Include all standalone & vaulted startup `.plist`s belonging to this vendor
-        for st in startupItems where st.hasStandaloneTrashablePlist && FileManager.default.fileExists(atPath: st.plistOrSourcePath) {
-            let url = URL(fileURLWithPath: st.plistOrSourcePath)
-            gathered.append(CleanupCandidate(
-                url: url,
-                physicalBytes: max(512, PhysicalFileInspector.physicalAllocatedBytes(for: url).bytes),
-                requiresAdmin: st.plistOrSourcePath.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: st.plistOrSourcePath),
-                confidence: .safeExact,
-                isSelected: true,
-                module: .startupAndBg,
-                categoryKey: "Startup Plist",
-                hostAppName: vendorTitle,
-                hostAppPath: st.hostAppPath,
-                vendorAliases: st.aliases,
-                humanTitle: "\(vendorTitle) — \(st.label) (.plist)",
-                humanDescription: st.humanSummary,
-                hoverImpactNote: st.hoverFreezeExplanation
-            ))
-        }
-
-        // 3. If main `.app` was already uninstalled earlier, also sweep orphaned leftovers matching this vendor!
-        if matchedApps.isEmpty {
-            let allOrphans = await DeepUninstallerService.shared.scanOrphanedLeftovers()
-            for var orph in allOrphans {
-                let pLower = orph.url.path.lowercased()
-                let hitsPrefix = reversePrefixes.contains { pLower.contains($0) }
-                let hitsID = lowerIDs.contains { $0.count >= 4 && pLower.contains($0) }
-                let hitsVendor = (orph.hostAppName?.lowercased() == vendorTitle.lowercased())
-                if hitsPrefix || hitsID || hitsVendor {
-                    orph.isSelected = true
-                    gathered.append(orph)
-                }
-            }
-        }
-
-        // Merge & check all gathered candidates into previewPool without duplicates
-        var addedOrChecked = 0
-        for item in gathered {
-            let p = item.url.path
-            if SafeTrashEngine.shared.isProtectedSystemPath(p) { continue }
-            if let idx = previewPool.firstIndex(where: { $0.url.path == p }) {
-                if !previewPool[idx].isAPFSClone {
-                    previewPool[idx].isSelected = true
-                    addedOrChecked += 1
-                }
+        BackgroundTaskCenter.shared.enqueue(
+            key: jobKey,
+            module: originModule,
+            title: L.tr("一键全套归集：\(vendorTitle)", "一鍵全套歸集：\(vendorTitle)", "Full Suite Gather: \(vendorTitle)"),
+            initialStep: L.tr("正在定位主程序与开发商证书...", "正在定位主程式與開發商憑證...", "Locating host app & developer signature...")
+        ) { reporter in
+            reporter.report(0.08, L.tr("正在核对本机已安装应用列表...", "正在核對本機已安裝應用清單...", "Checking installed apps cache..."), force: true)
+            let allInstalled: [InstalledAppBundle]
+            if !cachedAppsSnapshot.isEmpty {
+                allInstalled = cachedAppsSnapshot
             } else {
-                previewPool.append(item)
-                addedOrChecked += 1
+                allInstalled = await DeepUninstallerService.shared.discoverInstalledApps(reporter: reporter)
+                if !reporter.isCancelled {
+                    await DeepUninstallerViewModel.shared.persistInstalledApps(allInstalled)
+                }
             }
-        }
+            if reporter.isCancelled {
+                return L.tr("已取消", "已取消", "Cancelled")
+            }
 
-        if addedOrChecked > 0 {
-            cartModuleFilter = nil
-            showTrashCartDrawer = true
-            statusBanner = L.tr(
-                "🎯 已一键归集「\(vendorTitle)」共 \(addedOrChecked) 项组件与残留！确认无误后点右下角【移入垃圾桶】即可一次彻底清干净。",
-                "🎯 已一鍵歸集「\(vendorTitle)」共 \(addedOrChecked) 項元件與殘留！確認無誤後點右下角【移入垃圾桶】即可一次徹底清乾淨。",
-                "🎯 Gathered \(addedOrChecked) component(s) & leftovers for \(vendorTitle) into Cleanup Cart!"
+            let hostSet = Set(hostAppPaths.filter { !$0.isEmpty })
+            let lowerIDs = Set(identifiers.map { $0.lowercased() }.filter { !$0.isEmpty })
+            let reversePrefixes: Set<String> = Set(
+                lowerIDs.compactMap { raw -> String? in
+                    let parts = raw.split(separator: ".")
+                    guard parts.count >= 3 else { return nil }
+                    return parts.prefix(3).joined(separator: ".")
+                }
             )
-        } else {
-            statusBanner = L.tr(
-                "未在磁盘上找到「\(vendorTitle)」可移入垃圾桶的主程序或独立配置文件（若属系统延伸核心，请点【延伸开关 ↗】关闭）。",
-                "未在磁碟上找到「\(vendorTitle)」可移入垃圾桶的主程式或獨立設定檔（若屬系統延伸核心，請點【延伸開關 ↗】關閉）。",
-                "No standalone app or plist files found on disk for \(vendorTitle)."
-            )
+            let vendorCompact = vendorTitle.lowercased().replacingOccurrences(of: " ", with: "")
+
+            let matchedApps = allInstalled.filter { app in
+                if hostSet.contains(app.appURL.path) { return true }
+                let bid = app.bundleID.lowercased()
+                if lowerIDs.contains(bid) { return true }
+                if reversePrefixes.contains(where: { bid.hasPrefix($0) }) { return true }
+                if let known = HumanKnowledgeBase.matchVendor(identifierOrPath: app.bundleID),
+                   known.app.lowercased() == vendorTitle.lowercased() {
+                    return true
+                }
+                let appNameCompact = app.name.lowercased().replacingOccurrences(of: " ", with: "")
+                if vendorCompact.count >= 4 && appNameCompact.count >= 4 &&
+                   (vendorCompact.contains(appNameCompact) || appNameCompact.contains(vendorCompact)) {
+                    return true
+                }
+                return false
+            }
+
+            var gathered: [CleanupCandidate] = []
+
+            // 1. Gather full 18-directory uninstall plans for all matching installed .app bundles
+            for app in matchedApps {
+                if reporter.isCancelled { return L.tr("已取消", "已取消", "Cancelled") }
+                let plan = await DeepUninstallerService.shared.buildUninstallPlan(
+                    for: app,
+                    allInstalled: allInstalled,
+                    reporter: reporter
+                )
+                for var cand in plan {
+                    if !cand.isAPFSClone {
+                        cand.isSelected = true
+                    }
+                    gathered.append(cand)
+                }
+            }
+
+            // 2. Include all standalone & vaulted startup `.plist`s belonging to this vendor
+            reporter.report(0.86, L.tr("正在合并自启守护服务与休眠保险箱配置...", "正在合併自啟守護服務與休眠保險箱設定...", "Merging Launchd & Sleep Vault plists..."), force: true)
+            for st in liveStartupsSnapshot where st.hasStandaloneTrashablePlist && FileManager.default.fileExists(atPath: st.plistOrSourcePath) {
+                let url = URL(fileURLWithPath: st.plistOrSourcePath)
+                gathered.append(CleanupCandidate(
+                    url: url,
+                    physicalBytes: max(512, PhysicalFileInspector.physicalAllocatedBytes(for: url).bytes),
+                    requiresAdmin: st.plistOrSourcePath.hasPrefix("/Library/") || !FileManager.default.isDeletableFile(atPath: st.plistOrSourcePath),
+                    confidence: .safeExact,
+                    isSelected: true,
+                    module: .startupAndBg,
+                    categoryKey: "Startup Plist",
+                    hostAppName: vendorTitle,
+                    hostAppPath: st.hostAppPath,
+                    vendorAliases: st.aliases,
+                    humanTitle: "\(vendorTitle) — \(st.label) (.plist)",
+                    humanDescription: st.humanSummary,
+                    hoverImpactNote: st.hoverFreezeExplanation
+                ))
+            }
+
+            // 3. If main `.app` was already uninstalled earlier, sweep orphaned leftovers matching this vendor!
+            if matchedApps.isEmpty {
+                reporter.report(0.90, L.tr("主程序已不在本机，正在深度反查全盘无主残留...", "主程式已不在本機，正在深度反查全盤無主殘留...", "Host app absent; sweeping orphaned leftovers..."), force: true)
+                let allOrphans = await DeepUninstallerService.shared.scanOrphanedLeftovers(reporter: reporter)
+                for var orph in allOrphans {
+                    let pLower = orph.url.path.lowercased()
+                    let hitsPrefix = reversePrefixes.contains { pLower.contains($0) }
+                    let hitsID = lowerIDs.contains { $0.count >= 4 && pLower.contains($0) }
+                    let hitsVendor = (orph.hostAppName?.lowercased() == vendorTitle.lowercased())
+                    if hitsPrefix || hitsID || hitsVendor {
+                        orph.isSelected = true
+                        gathered.append(orph)
+                    }
+                }
+            }
+
+            if reporter.isCancelled {
+                return L.tr("已取消", "已取消", "Cancelled")
+            }
+
+            let outcome = await MainActor.run { () -> GatherMergeOutcome in
+                var addedOrChecked = 0
+                var totalBytes: Int64 = 0
+                if let firstApp = matchedApps.first {
+                    DeepUninstallerViewModel.shared.selectedAppID = firstApp.id
+                    DeepUninstallerViewModel.shared.selectedAppPath = firstApp.appURL.path
+                }
+
+                for item in gathered {
+                    let p = item.url.path
+                    if SafeTrashEngine.shared.isProtectedSystemPath(p) { continue }
+                    if AntiResurrectionStore.shared.isPathLocked(p) || AntiResurrectionStore.isMacLimparTombstoneFile(path: p) { continue }
+                    if let idx = AppState.shared.previewPool.firstIndex(where: { $0.url.path == p }) {
+                        if !AppState.shared.previewPool[idx].isAPFSClone {
+                            AppState.shared.previewPool[idx].isSelected = true
+                            addedOrChecked += 1
+                            totalBytes += AppState.shared.previewPool[idx].physicalBytes
+                        }
+                    } else {
+                        AppState.shared.previewPool.append(item)
+                        if item.isSelected && !item.isAPFSClone {
+                            addedOrChecked += 1
+                            totalBytes += item.physicalBytes
+                        }
+                    }
+                }
+
+                let szStr = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+                if addedOrChecked > 0 {
+                    AppState.shared.cartModuleFilter = nil
+                    AppState.shared.statusBanner = L.tr(
+                        "🎯 已后台归集「\(vendorTitle)」共 \(addedOrChecked) 项 (\(szStr)) 入购物车！点底部购物车栏可查看清单或一键移入垃圾桶。",
+                        "🎯 已背景歸集「\(vendorTitle)」共 \(addedOrChecked) 項 (\(szStr)) 入購物車！點底部購物車欄可查看清單或一鍵移入垃圾桶。",
+                        "🎯 Gathered \(addedOrChecked) item(s) (\(szStr)) for \(vendorTitle) into Cleanup Cart!"
+                    )
+                } else {
+                    AppState.shared.statusBanner = L.tr(
+                        "未在磁盘上找到「\(vendorTitle)」可移入垃圾桶的主程序或独立配置文件（若属系统延伸核心，请点【延伸开关 ↗】关闭）。",
+                        "未在磁碟上找到「\(vendorTitle)」可移入垃圾桶的主程式或獨立設定檔（若屬系統延伸核心，請點【延伸開關 ↗】關閉）。",
+                        "No standalone app or plist files found on disk for \(vendorTitle)."
+                    )
+                }
+                return GatherMergeOutcome(count: addedOrChecked, bytes: totalBytes)
+            }
+
+            let szStr = ByteCountFormatter.string(fromByteCount: outcome.bytes, countStyle: .file)
+            return outcome.count > 0
+                ? L.tr("已入车 \(outcome.count) 项 (\(szStr)) · 点此打开购物车", "已入車 \(outcome.count) 項 (\(szStr)) · 點此打開購物車", "\(outcome.count) in Cart (\(szStr)) · Open Cart")
+                : L.tr("无独立可删残留文件", "無獨立可刪殘留檔案", "No standalone files found")
         }
     }
 

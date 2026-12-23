@@ -38,14 +38,36 @@ public final class SafeTrashEngine {
     public static let shared = SafeTrashEngine()
 
     private let forbiddenPrefixes: [String] = [
-        "/System", "/usr/bin", "/usr/sbin", "/usr/lib", "/bin", "/sbin", "/Library/Apple", "/Library/SystemExtensions", "/private/var/db/receipts"
+        "/System", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/bin", "/sbin", "/Library/Apple", "/Library/SystemExtensions", "/private/var/db/receipts"
+    ]
+
+    private let exactProtectedContainers: Set<String> = [
+        "/", "/Applications", "/Library", "/Users", "/Volumes", "/cores", "/dev", "/etc", "/private", "/private/etc", "/private/var", "/tmp", "/var",
+        "/usr", "/usr/local", "/usr/local/bin", "/usr/local/lib", "/usr/local/share", "/usr/local/include", "/opt", "/opt/homebrew",
+        "/Library/Application Support", "/Library/Preferences", "/Library/Caches", "/Library/Logs",
+        "/Library/LaunchAgents", "/Library/LaunchDaemons", "/Library/PrivilegedHelperTools",
+        "/Library/Frameworks", "/Library/Extensions", "/Library/Internet Plug-Ins", "/Library/Audio"
     ]
 
     private init() {}
 
     public func isProtectedSystemPath(_ rawPath: String) -> Bool {
         let resolved = (rawPath as NSString).resolvingSymlinksInPath
-        if resolved == "/" || resolved == NSHomeDirectory() { return true }
+        let home = NSHomeDirectory()
+        if resolved == "/" || resolved == home || exactProtectedContainers.contains(resolved) {
+            return true
+        }
+        let homeProtected: Set<String> = [
+            "\(home)/Applications", "\(home)/Desktop", "\(home)/Documents", "\(home)/Downloads",
+            "\(home)/Library", "\(home)/Library/Application Support", "\(home)/Library/Preferences",
+            "\(home)/Library/Preferences/ByHost", "\(home)/Library/Caches", "\(home)/Library/Containers",
+            "\(home)/Library/Group Containers", "\(home)/Library/LaunchAgents", "\(home)/Library/Logs",
+            "\(home)/Library/Saved Application State", "\(home)/Library/HTTPStorages", "\(home)/Library/WebKit",
+            "\(home)/Library/Cookies", "\(home)/Library/Application Scripts"
+        ]
+        if homeProtected.contains(resolved) {
+            return true
+        }
         for prefix in forbiddenPrefixes {
             if resolved == prefix || resolved.hasPrefix(prefix + "/") {
                 return true

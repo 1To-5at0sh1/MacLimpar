@@ -377,6 +377,61 @@ public struct DeepUninstallerView: View {
                         Text(L.tr("关联文件明细", "關聯檔案明細", "Associated Files"))
                             .font(.subheadline.bold())
 
+                        if !focusedAppCandidates.isEmpty {
+                            let checkedCnt = focusedAppCandidates.filter { $0.isSelected }.count
+                            Text(L.tr("已选 \(checkedCnt)/\(focusedAppCandidates.count) 项",
+                                      "已選 \(checkedCnt)/\(focusedAppCandidates.count) 項",
+                                      "\(checkedCnt)/\(focusedAppCandidates.count) checked"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+
+                        if let selID = vm.selectedAppID,
+                           let selApp = vm.apps.first(where: { $0.id == selID }) {
+                            let gatherKey = AppState.suiteGatherJobKey(for: selApp.appURL.path)
+                            let gatheringThis = taskCenter.isKeyActive(gatherKey)
+
+                            Button {
+                                appState.setInstalledAppCheckedImmediately(selApp, checked: true)
+                                appState.enqueueOneClickGatherFullVendorSuite(
+                                    vendorTitle: selApp.name,
+                                    hostAppPaths: [selApp.appURL.path],
+                                    identifiers: [selApp.bundleID] + selApp.embeddedSubBundleIDs,
+                                    startupItems: [],
+                                    originModule: .deepUninstaller
+                                )
+                            } label: {
+                                Label(
+                                    gatheringThis
+                                        ? L.tr("后台归集中...", "背景歸集中...", "Gathering...")
+                                        : L.tr("一键全套归集", "一鍵全套歸集", "Full Suite Gather"),
+                                    systemImage: "cart.badge.plus"
+                                )
+                                .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(MacLimparTheme.coralAlert)
+                            .controlSize(.small)
+                            .disabled(gatheringThis)
+                            .help(L.tr("后台深度扫齐该软件的主程序、18 个周边残留目录、自启服务与休眠配置并全部勾选进购物车（右侧显示实时进度条，可随时切页面）",
+                                       "背景深度掃齊該軟體的主程式、18 個周邊殘留目錄、自啟服務與休眠設定並全部勾選進購物車（右側顯示即時進度條，可隨時切頁面）",
+                                       "Sweeps main .app, all 18 leftover directories & startup plists into Cleanup Cart in the background"))
+
+                            if !focusedAppCandidates.isEmpty {
+                                Button(L.tr("全选本页", "全選本頁", "Check All")) {
+                                    appState.setAllFocusedAppItemsChecked(appPath: selApp.appURL.path, checked: true)
+                                }
+                                .font(.caption)
+                                .controlSize(.small)
+
+                                Button(L.tr("取消勾选", "取消勾選", "Uncheck")) {
+                                    appState.setAllFocusedAppItemsChecked(appPath: selApp.appURL.path, checked: false)
+                                }
+                                .font(.caption)
+                                .controlSize(.small)
+                            }
+                        }
+
                         if !plistItems.isEmpty {
                             if lockedPlistsCount > 0 {
                                 HStack(spacing: 4) {
@@ -623,15 +678,7 @@ public struct DeepUninstallerView: View {
                 appState.setInstalledAppCheckedImmediately(app, checked: willCheck)
 
                 if willCheck {
-                    let allSnapshot = vm.apps
-                    let targetPath = app.appURL.path
-                    Task {
-                        let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allSnapshot)
-                        await MainActor.run {
-                            let stillChecked = AppState.shared.isPathSelectedInCart(targetPath)
-                            AppState.shared.mergeDiscoveredAppPlan(plan, forAppPath: targetPath, autoCheckExactItems: stillChecked)
-                        }
-                    }
+                    appState.enqueueAppLeftoverDiscovery(for: app, autoCheckIntoCart: true, forceCheckAll: false)
                 }
             } label: {
                 Image(systemName: iconSymbol)
@@ -672,16 +719,40 @@ public struct DeepUninstallerView: View {
             .onTapGesture {
                 vm.selectedAppID = app.id
                 vm.selectedAppPath = app.appURL.path
-                let allSnapshot = vm.apps
-                let targetPath = app.appURL.path
-                Task {
-                    let plan = await DeepUninstallerService.shared.buildUninstallPlan(for: app, allInstalled: allSnapshot)
-                    await MainActor.run {
-                        let currentlyChecked = AppState.shared.isPathSelectedInCart(targetPath)
-                        AppState.shared.mergeDiscoveredAppPlan(plan, forAppPath: targetPath, autoCheckExactItems: currentlyChecked)
-                    }
+                appState.enqueueAppLeftoverDiscovery(for: app, autoCheckIntoCart: false, forceCheckAll: false)
+            }
+
+            let rowGatherKey = AppState.suiteGatherJobKey(for: app.appURL.path)
+            let rowGathering = taskCenter.isKeyActive(rowGatherKey)
+            Button {
+                vm.selectedAppID = app.id
+                vm.selectedAppPath = app.appURL.path
+                appState.setInstalledAppCheckedImmediately(app, checked: true)
+                appState.enqueueOneClickGatherFullVendorSuite(
+                    vendorTitle: app.name,
+                    hostAppPaths: [app.appURL.path],
+                    identifiers: [app.bundleID] + app.embeddedSubBundleIDs,
+                    startupItems: [],
+                    originModule: .deepUninstaller
+                )
+            } label: {
+                if rowGathering {
+                    ProgressView().controlSize(.mini)
+                        .frame(width: 22, height: 22)
+                } else {
+                    Image(systemName: "cart.badge.plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(MacLimparTheme.coralAlert)
+                        .padding(5)
+                        .background(Circle().fill(MacLimparTheme.coralAlert.opacity(0.12)))
                 }
             }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .disabled(rowGathering)
+            .help(L.tr("一键全套归集：后台搜齐该软件主程序及全部周边残留、自启配置装入购物车（右侧显示实时进度条）",
+                       "一鍵全套歸集：背景搜齊該軟體主程式及全部周邊殘留、自啟設定裝入購物車（右側顯示即時進度條）",
+                       "1-Click Full Suite Gather: sweeps main .app, all 18 leftover folders & startup plists into Cleanup Cart"))
         }
         .padding(.vertical, 5)
         .padding(.horizontal, 8)
@@ -695,9 +766,17 @@ public struct DeepUninstallerView: View {
         let busy = taskCenter.isKeyActive("scan.orphans")
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Button(L.tr("全选安全项", "全選安全項", "Check Safe")) {
-                    for idx in appState.previewPool.indices where appState.previewPool[idx].module == .deepUninstaller && appState.previewPool[idx].categoryKey == "Orphaned Leftovers" && appState.previewPool[idx].confidence == .safeExact {
-                        appState.previewPool[idx].isSelected = true
+                Button(L.tr("全选全部残留", "全選全部殘留", "Check All Orphans")) {
+                    for idx in appState.previewPool.indices where appState.previewPool[idx].module == .deepUninstaller && appState.previewPool[idx].categoryKey == "Orphaned Leftovers" {
+                        let p = appState.previewPool[idx].url.path
+                        if !AntiResurrectionStore.shared.isPathLocked(p) {
+                            appState.previewPool[idx].isSelected = true
+                        }
+                    }
+                }
+                Button(L.tr("仅选纯缓存项", "僅選純快取項", "Caches Only")) {
+                    for idx in appState.previewPool.indices where appState.previewPool[idx].module == .deepUninstaller && appState.previewPool[idx].categoryKey == "Orphaned Leftovers" {
+                        appState.previewPool[idx].isSelected = (appState.previewPool[idx].confidence == .safeExact)
                     }
                 }
                 Button(L.tr("取消本栏勾选", "取消本欄勾選", "Uncheck Tab")) {
@@ -1001,25 +1080,33 @@ public struct StartupBackgroundView: View {
                         .font(.caption)
 
                         if group.vendor != "User Scheduled Cron Tasks" {
+                            let hostPaths = group.items.compactMap { $0.hostAppPath }
+                            let ids = group.items.map { $0.label } + group.items.flatMap { $0.aliases }
+                            let uniqueSeed = ([group.vendor] + hostPaths + ids.prefix(3)).joined(separator: "|")
+                            let isGatheringGroup = taskCenter.isKeyActive(AppState.suiteGatherJobKey(for: uniqueSeed))
+
                             Button {
-                                let hostPaths = group.items.compactMap { $0.hostAppPath }
-                                let ids = group.items.map { $0.label } + group.items.flatMap { $0.aliases }
-                                Task {
-                                    await appState.oneClickGatherFullVendorSuiteToCart(
-                                        vendorTitle: group.vendor,
-                                        hostAppPaths: hostPaths,
-                                        identifiers: ids,
-                                        startupItems: group.items
-                                    )
-                                }
+                                appState.enqueueOneClickGatherFullVendorSuite(
+                                    vendorTitle: group.vendor,
+                                    hostAppPaths: hostPaths,
+                                    identifiers: ids,
+                                    startupItems: group.items,
+                                    originModule: .startupAndBg
+                                )
                             } label: {
-                                Label(L.tr("一键全套清理", "一鍵全套清理", "Full Purge"), systemImage: "cart.badge.plus")
-                                    .font(.caption)
+                                Label(
+                                    isGatheringGroup
+                                        ? L.tr("后台归集中...", "背景歸集中...", "Gathering...")
+                                        : L.tr("一键全套清理", "一鍵全套清理", "Full Purge"),
+                                    systemImage: "cart.badge.plus"
+                                )
+                                .font(.caption)
                             }
                             .tint(MacLimparTheme.coralAlert)
-                            .help(L.tr("小白一键省心卸载：自动搜齐该软件的主程序、所有马甲自启服务与残留配置并打开购物车，一次清干净！",
-                                       "小白一鍵省心卸載：自動搜齊該軟體的主程式、所有馬甲自啟服務與殘留設定並打開購物車，一次清乾淨！",
-                                       "1-Click Full Suite Purge: gathers main .app, all daemons & leftovers into Cleanup Cart!"))
+                            .disabled(isGatheringGroup)
+                            .help(L.tr("后台一键归集：自动搜齐该软件的主程序、所有马甲自启服务与周边残留装进购物车（右侧显示实时进度条，可随时切页面）！",
+                                       "背景一鍵歸集：自動搜齊該軟體的主程式、所有馬甲自啟服務與周邊殘留裝進購物車（右側顯示即時進度條，可隨時切頁面）！",
+                                       "Background 1-Click Full Suite Purge: gathers main .app, daemons & leftovers with live right-panel progress!"))
                         }
                     }
                     .padding(.horizontal, 8)
@@ -1340,25 +1427,28 @@ public struct StartupBackgroundView: View {
                     }
 
                     if entry.hostAppPath != nil || !entry.linkedStartupLabels.isEmpty {
-                        Button(L.tr("全套清理", "全套清理", "Full Purge")) {
+                        let hostPaths = [entry.hostAppPath].compactMap { $0 }
+                        let ids = [entry.clientIdentifier] + entry.linkedStartupLabels + entry.aliases
+                        let uniqueSeed = ([entry.displayTitle] + hostPaths + ids.prefix(3)).joined(separator: "|")
+                        let isGatheringAudit = taskCenter.isKeyActive(AppState.suiteGatherJobKey(for: uniqueSeed))
+
+                        Button(isGatheringAudit ? L.tr("归集中...", "歸集中...", "Gathering...") : L.tr("全套清理", "全套清理", "Full Purge")) {
                             let labelSet = Set(entry.linkedStartupLabels)
                             let matchedStartups = service.startupItems.filter { labelSet.contains($0.label) }
-                            let hostPaths = [entry.hostAppPath].compactMap { $0 }
-                            let ids = [entry.clientIdentifier] + entry.linkedStartupLabels + entry.aliases
-                            Task {
-                                await appState.oneClickGatherFullVendorSuiteToCart(
-                                    vendorTitle: entry.displayTitle,
-                                    hostAppPaths: hostPaths,
-                                    identifiers: ids,
-                                    startupItems: matchedStartups
-                                )
-                            }
+                            appState.enqueueOneClickGatherFullVendorSuite(
+                                vendorTitle: entry.displayTitle,
+                                hostAppPaths: hostPaths,
+                                identifiers: ids,
+                                startupItems: matchedStartups,
+                                originModule: .startupAndBg
+                            )
                         }
                         .controlSize(.small)
                         .tint(MacLimparTheme.coralAlert)
-                        .help(L.tr("一键搜齐该软件的主程序、后台服务与全盘残留放进购物车，一次连根拔除",
-                                   "一鍵搜齊該軟體的主程式、背景服務與全盤殘留放進購物車，一次連根拔除",
-                                   "Gather main .app, background services & leftovers into Cleanup Cart in 1 click"))
+                        .disabled(isGatheringAudit)
+                        .help(L.tr("后台一键搜齐该软件的主程序、后台服务与全盘残留放进购物车（右侧实时显示进度条，不影响切页）",
+                                   "背景一鍵搜齊該軟體的主程式、背景服務與全盤殘留放進購物車（右側即時顯示進度條，不影響切頁）",
+                                   "Background-gather main .app, daemons & leftovers into Cleanup Cart with live progress"))
                     }
                 }
             }

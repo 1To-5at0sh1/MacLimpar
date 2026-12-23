@@ -601,6 +601,7 @@ public struct MissionControlRightPanel: View {
                                                 Image(systemName: "xmark.circle.fill")
                                                     .font(.caption)
                                                     .foregroundColor(.secondary)
+                                                    .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -647,7 +648,12 @@ public struct MissionControlRightPanel: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(taskCenter.recentCompletedJobs) { job in
                                     Button {
-                                        appState.selectModule(job.module)
+                                        if job.key.hasPrefix("gather.suite.") {
+                                            appState.cartModuleFilter = nil
+                                            appState.showTrashCartDrawer = true
+                                        } else {
+                                            appState.selectModule(job.module)
+                                        }
                                     } label: {
                                         HStack(spacing: 6) {
                                             Image(systemName: job.status == .completed ? "checkmark.circle.fill" : "slash.circle")
