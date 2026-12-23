@@ -23,3 +23,11 @@ dist/
 *.sqlite-shm
 *.sqlite-wal
 *.tmp
+
+# Local Signing Certificates & Keys (stored outside repo in ~/.config/maclimpar-signing/)
+*.p12
+*.pfx
+*.key
+*.pem
+*.cer
+*.crt

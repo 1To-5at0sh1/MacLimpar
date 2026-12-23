@@ -3,6 +3,22 @@ import AppKit
 import Darwin
 import ServiceManagement
 
+public struct CodeSignatureAnchorInfo: Equatable {
+    public let isStableCertificateAnchored: Bool
+    public let authorityLabel: String
+    public let designatedRequirement: String
+
+    public init(
+        isStableCertificateAnchored: Bool,
+        authorityLabel: String,
+        designatedRequirement: String
+    ) {
+        self.isStableCertificateAnchored = isStableCertificateAnchored
+        self.authorityLabel = authorityLabel
+        self.designatedRequirement = designatedRequirement
+    }
+}
+
 public struct FullDiskAccessProbeDetail: Equatable {
     public let userTCCDatabaseReadable: Bool
     public let userContainersReadable: Bool
@@ -260,9 +276,15 @@ public final class SystemTelemetryService: ObservableObject {
 @MainActor
 public final class AppPreferencesStore: ObservableObject {
     public static let shared = AppPreferencesStore()
-    public static let currentVersion = "1.9.2"
+    public static let currentVersion = "1.9.3"
 
     @Published public private(set) var hasFullDiskAccess: Bool = false
+    @Published public private(set) var signatureAnchor: CodeSignatureAnchorInfo = CodeSignatureAnchorInfo(
+        isStableCertificateAnchored: true,
+        authorityLabel: "MacLimpar Local Signer",
+        designatedRequirement: ""
+    )
+    @Published public private(set) var isStabilizingSignature: Bool = false
     @Published public private(set) var fdaProbeDetail: FullDiskAccessProbeDetail = FullDiskAccessProbeDetail(
         userTCCDatabaseReadable: false,
         userContainersReadable: false,
@@ -311,6 +333,46 @@ public final class AppPreferencesStore: ObservableObject {
         let status = SMAppService.mainApp.status
         launchAtLoginEnabled = (status == .enabled)
         launchAtLoginNeedsApproval = (status == .requiresApproval)
+        signatureAnchor = Self.inspectSelfCodeSignature()
+    }
+
+    public static func inspectSelfCodeSignature() -> CodeSignatureAnchorInfo {
+        let appPath = Bundle.main.bundleURL.path
+        let dvOut = SafeSubprocessRunner.run(
+            executable: "/usr/bin/codesign",
+            arguments: ["-dvv", appPath],
+            timeoutSeconds: 2.0,
+            captureStderr: true
+        ) ?? ""
+        let drOut = SafeSubprocessRunner.run(
+            executable: "/usr/bin/codesign",
+            arguments: ["-dr", "-", appPath],
+            timeoutSeconds: 2.0,
+            captureStderr: true
+        ) ?? ""
+
+        var authority: String? = nil
+        var isAdHoc = dvOut.contains("Signature=adhoc")
+        for line in dvOut.components(separatedBy: .newlines) where line.hasPrefix("Authority=") {
+            authority = line.replacingOccurrences(of: "Authority=", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            break
+        }
+
+        var drLine = ""
+        for line in drOut.components(separatedBy: .newlines) where line.contains("designated =>") {
+            drLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            break
+        }
+        if drLine.contains("cdhash H\"") && authority == nil {
+            isAdHoc = true
+        }
+
+        let stable = !isAdHoc && (authority != nil || drLine.contains("certificate leaf") || drLine.contains("anchor apple"))
+        return CodeSignatureAnchorInfo(
+            isStableCertificateAnchored: stable,
+            authorityLabel: authority ?? (stable ? "Certificate Anchor" : "Ad-Hoc (cdhash)"),
+            designatedRequirement: drLine
+        )
     }
 
     public func presentFDAGuideModal() {
@@ -353,22 +415,105 @@ public final class AppPreferencesStore: ObservableObject {
         }
     }
 
-    /// Clears stale ad-hoc `cdhash` TCC records from earlier local builds so toggling ON binds cleanly to the current `/Applications/MacLimpar.app` binary.
-    public func resetStaleSelfTCCEntry() async {
+    /// Clears stale ad-hoc `cdhash` TCC records (`SystemPolicyAllFiles`, `SystemPolicyAppData`, `SystemPolicyAppBundles`) from earlier builds.
+    public func resetStaleSelfTCCEntry(openSettingsAfterReset: Bool = false) async {
         let L = LocalizationManager.shared
         _ = try? await ConcurrencyLimiter.shared.runUtility {
-            SafeSubprocessRunner.run(
+            _ = SafeSubprocessRunner.run(
+                executable: "/usr/bin/tccutil",
+                arguments: ["reset", "All", "org.maclimpar.app"],
+                timeoutSeconds: 3.0
+            )
+            _ = SafeSubprocessRunner.run(
                 executable: "/usr/bin/tccutil",
                 arguments: ["reset", "SystemPolicyAllFiles", "org.maclimpar.app"],
-                timeoutSeconds: 3.0
+                timeoutSeconds: 2.5
             )
         }
         refreshSystemStates()
         fdaManualCheckFeedback = L.tr(
-            "已清除旧版本的失效签名记录。现在请在系统设置 -> 完全磁盘访问权限中点 + 号选择 /Applications/MacLimpar.app 并开启。",
-            "已清除舊版本的失效簽章紀錄。現在請在系統設定 -> 完全磁碟取用權限中點 + 號選擇 /Applications/MacLimpar.app 並開啟。",
-            "Cleared stale build entry. Now click + in Full Disk Access and add /Applications/MacLimpar.app."
+            "✅ 已清除旧版本的失效签名记录！请在打开的【隐私与安全性 -> 完全磁盘访问权限】中点 + 号添加 /Applications/MacLimpar.app（此后升级永久免重绑）。",
+            "✅ 已清除舊版本的失效簽章紀錄！請在打開的【隱私權與安全性 -> 完全磁碟取用權限】中點 + 號加入 /Applications/MacLimpar.app（此後升級永久免重綁）。",
+            "✅ Cleared stale signature rows! Click + in Full Disk Access to add /Applications/MacLimpar.app once (persists across all future updates)."
         )
+        if openSettingsAfterReset {
+            openFullDiskAccessSettings()
+        }
+    }
+
+    /// Safe Out-of-Process Self-Signer for DIY Ad-Hoc Builds:
+    /// Stages a copy of `MacLimpar.app` in `/tmp`, generates/restores `MacLimpar Local Signer` in `login.keychain-db`,
+    /// signs the staged copy (never mutating the running Mach-O in-place so XNU `CS_KILL` cannot fire), swaps `/Applications/MacLimpar.app` after exit, and relaunches!
+    public func stabilizeSelfSignatureAndRelaunch() async {
+        guard !isStabilizingSignature else { return }
+        isStabilizingSignature = true
+        let L = LocalizationManager.shared
+        let currentAppPath = Bundle.main.bundleURL.path
+        let certScriptPath = Bundle.main.path(forResource: "ensure_local_cert", ofType: "sh")
+
+        let stagedSwapDir: String? = await (try? ConcurrencyLimiter.shared.runUtility { () -> String? in
+            var signID = ""
+            if let script = certScriptPath, FileManager.default.isExecutableFile(atPath: script) {
+                signID = (SafeSubprocessRunner.run(executable: script, arguments: [], timeoutSeconds: 8.0) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if signID.isEmpty { return nil }
+
+            let stageRoot = "/tmp/maclimpar_selfsign_\(getpid())_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
+            let stagedApp = "\(stageRoot)/MacLimpar.app"
+            do {
+                try FileManager.default.createDirectory(atPath: stageRoot, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(atPath: currentAppPath, toPath: stagedApp)
+                let out = SafeSubprocessRunner.run(
+                    executable: "/usr/bin/codesign",
+                    arguments: ["--force", "--deep", "--identifier", "org.maclimpar.app", "--sign", signID, stagedApp],
+                    timeoutSeconds: 10.0,
+                    captureStderr: true
+                )
+                let checkDR = SafeSubprocessRunner.run(
+                    executable: "/usr/bin/codesign",
+                    arguments: ["-dr", "-", stagedApp],
+                    timeoutSeconds: 3.0,
+                    captureStderr: true
+                ) ?? ""
+                guard out != nil, checkDR.contains("certificate leaf") || checkDR.contains("anchor apple") else {
+                    try? FileManager.default.removeItem(atPath: stageRoot)
+                    return nil
+                }
+                _ = SafeSubprocessRunner.run(executable: "/usr/bin/tccutil", arguments: ["reset", "All", "org.maclimpar.app"], timeoutSeconds: 3.0)
+                return stageRoot
+            } catch {
+                try? FileManager.default.removeItem(atPath: stageRoot)
+                return nil
+            }
+        }) ?? nil
+
+        isStabilizingSignature = false
+
+        guard let stageRoot = stagedSwapDir else {
+            fdaManualCheckFeedback = L.tr(
+                "⚠️ 无法自动访问登录钥匙串生成证书，请在终端运行一次 ./scripts/build_app.sh 完成固定签名。",
+                "⚠️ 無法自動存取登入鑰匙圈生成憑證，請在終端機執行一次 ./scripts/build_app.sh 完成固定簽章。",
+                "⚠️ Could not access login keychain; run ./scripts/build_app.sh once in Terminal."
+            )
+            return
+        }
+
+        let qStagedApp = SafeTrashEngine.shared.shellQuote("\(stageRoot)/MacLimpar.app")
+        let qTargetApp = SafeTrashEngine.shared.shellQuote(currentAppPath)
+        let qStageRoot = SafeTrashEngine.shared.shellQuote(stageRoot)
+
+        let swapProc = Process()
+        swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        swapProc.arguments = [
+            "-c",
+            "sleep 0.55 && rm -rf \(qTargetApp) && mv -f \(qStagedApp) \(qTargetApp) && rm -rf \(qStageRoot) && xattr -cr \(qTargetApp) 2>/dev/null ; open \(qTargetApp)"
+        ]
+        swapProc.standardInput = FileHandle.nullDevice
+        swapProc.standardOutput = FileHandle.nullDevice
+        swapProc.standardError = FileHandle.nullDevice
+        try? swapProc.run()
+        NSApplication.shared.terminate(nil)
     }
 
     public func revealCurrentAppBundleInFinder() {
@@ -440,7 +585,7 @@ public final class AppPreferencesStore: ObservableObject {
 
         do {
             var req = URLRequest(url: apiURL, timeoutInterval: 15)
-            req.setValue("MacLimpar-OTA/1.9.2", forHTTPHeaderField: "User-Agent")
+            req.setValue("MacLimpar-OTA/1.9.3", forHTTPHeaderField: "User-Agent")
             let (data, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 404 {

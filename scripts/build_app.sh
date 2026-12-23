@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP_NAME="MacLimpar"
 BUNDLE_ID="org.maclimpar.app"
-VERSION="1.9.2"
+VERSION="1.9.3"
 INSTALL_DIR="/Applications/${APP_NAME}.app"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
@@ -30,6 +30,10 @@ chmod +x "${STAGE_APP}/Contents/MacOS/${APP_NAME}"
 
 if [ -d "Resources/MoleSeed" ]; then
   cp -R Resources/MoleSeed/. "${STAGE_APP}/Contents/Resources/MoleSeed/" 2>/dev/null || true
+fi
+if [ -f "scripts/ensure_local_cert.sh" ]; then
+  cp "scripts/ensure_local_cert.sh" "${STAGE_APP}/Contents/Resources/ensure_local_cert.sh"
+  chmod +x "${STAGE_APP}/Contents/Resources/ensure_local_cert.sh"
 fi
 
 echo "==> [3/5] Compiling Retina AppIcon.icns from Resources/AppIcon.png..."
@@ -73,7 +77,7 @@ cat > "${STAGE_APP}/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>22</string>
+    <string>23</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSArchitecturePriority</key>
@@ -88,11 +92,26 @@ cat > "${STAGE_APP}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> [5/5] Code signing, removing duplicate .app copies & installing single canonical /Applications/${APP_NAME}.app..."
-DEV_CERT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application|Mac Developer/ {print $2; exit}' || true)"
-if [ -n "${DEV_CERT}" ]; then
-  echo "    Using stable Keychain certificate: ${DEV_CERT}"
-  codesign --force --deep --sign "${DEV_CERT}" "${STAGE_APP}"
+echo "==> [5/5] Code signing with persistent certificate anchor, cleaning duplicates & installing /Applications/${APP_NAME}.app..."
+PREV_WAS_ADHOC=0
+if [ -d "${INSTALL_DIR}" ]; then
+  if codesign -dvv "${INSTALL_DIR}" 2>&1 | grep -q "Signature=adhoc"; then
+    PREV_WAS_ADHOC=1
+  fi
+fi
+
+chmod +x ./scripts/ensure_local_cert.sh 2>/dev/null || true
+SIGN_ID="$(./scripts/ensure_local_cert.sh 2>/dev/null || true)"
+SIGNED_WITH_CERT=0
+
+if [ -n "${SIGN_ID}" ]; then
+  if codesign --force --deep --identifier "${BUNDLE_ID}" --sign "${SIGN_ID}" "${STAGE_APP}" >/dev/null 2>&1; then
+    echo "    🔐 Signed with persistent certificate anchor (${SIGN_ID}) — TCC permissions will survive all future updates!"
+    SIGNED_WITH_CERT=1
+  else
+    echo "    ⚠️ Keychain locked or non-interactive; falling back to ad-hoc signature..."
+    codesign --force --deep --identifier "${BUNDLE_ID}" --sign - "${STAGE_APP}"
+  fi
 else
   codesign --force --deep --identifier "${BUNDLE_ID}" --sign - "${STAGE_APP}"
 fi
@@ -117,6 +136,11 @@ if [ -w "/Applications" ]; then
     "${LSREG}" -gc >/dev/null 2>&1 || true
     "${LSREG}" -f "${INSTALL_DIR}" >/dev/null 2>&1 || true
   fi
+  if [ "${PREV_WAS_ADHOC}" -eq 1 ] && [ "${SIGNED_WITH_CERT}" -eq 1 ]; then
+    echo "    🔄 Migrated from legacy ad-hoc hash to persistent certificate anchor: clearing stale ad-hoc TCC entry once..."
+    /usr/bin/tccutil reset All "${BUNDLE_ID}" >/dev/null 2>&1 || true
+  fi
+  codesign -dr - "${INSTALL_DIR}" 2>&1 | sed 's/^/    /' || true
   echo "✅ Installed single canonical bundle: ${INSTALL_DIR} (v${VERSION})"
 else
   mkdir -p dist

@@ -846,12 +846,74 @@ public struct SettingsCenterView: View {
                                 prefs.runImmediateManualFDACheck()
                             }
 
+                            if !prefs.hasFullDiskAccess {
+                                Button(L.tr("清旧失效记录并去授权 ↗", "清舊失效紀錄並去授權 ↗", "Reset Stale & Open ↗")) {
+                                    Task { await prefs.resetStaleSelfTCCEntry(openSettingsAfterReset: true) }
+                                }
+                                .help(L.tr("若系统设置里开关看似已开、但仍弹“想访问其他 App”被拒，点此一键清除旧编译版本的失效签名记录并打开设置重加一次",
+                                           "若系統設定裡開關看似已開、但仍彈「想存取其他 App」被拒，點此一鍵清除舊編譯版本的失效簽章紀錄並打開設定重加一次",
+                                           "Clears stale ad-hoc build TCC row when switch looks ON in Settings, then opens Privacy & Security"))
+                            }
+
                             Button(prefs.hasFullDiskAccess
                                    ? L.tr("授权说明", "授權說明", "Guide")
                                    : L.tr("授权引导", "授權引導", "Setup")) {
                                 prefs.presentFDAGuideModal()
                             }
                             .buttonStyle(.borderedProminent)
+                        }
+
+                        // Persistent Certificate Signature Anchor Status Strip
+                        HStack(spacing: 8) {
+                            Image(systemName: prefs.signatureAnchor.isStableCertificateAnchored ? "lock.seal.checkmark.fill" : "exclamationmark.triangle.fill")
+                                .foregroundColor(prefs.signatureAnchor.isStableCertificateAnchored ? MacLimparTheme.emeraldSafe : MacLimparTheme.amberGold)
+                                .font(.caption)
+
+                            if prefs.signatureAnchor.isStableCertificateAnchored {
+                                Text(L.tr(
+                                    "🔐 签名身份已固定 (\(prefs.signatureAnchor.authorityLabel))：今后编译或升级任何新版本均永久保留完全磁盘访问权限，无需重复授权！",
+                                    "🔐 簽章身分已固定 (\(prefs.signatureAnchor.authorityLabel))：今後編譯或升級任何新版本均永久保留完全磁碟取用權限，無需重複授權！",
+                                    "🔐 Persistent Certificate Anchor (\(prefs.signatureAnchor.authorityLabel)): Full Disk Access survives all future updates!"
+                                ))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            } else {
+                                Text(L.tr(
+                                    "⚠️ 当前为临时 Ad-Hoc 哈希签名（每次升级版本都会导致磁盘权限暗中失效）",
+                                    "⚠️ 目前為臨時 Ad-Hoc 雜湊簽章（每次升級版本都會導致磁碟權限暗中失效）",
+                                    "⚠️ Currently Ad-Hoc signed (Full Disk Access breaks on every update)"
+                                ))
+                                .font(.caption)
+                                .foregroundColor(Color(red: 0.82, green: 0.44, blue: 0.04))
+
+                                Spacer()
+
+                                Button {
+                                    Task { await prefs.stabilizeSelfSignatureAndRelaunch() }
+                                } label: {
+                                    Label(
+                                        prefs.isStabilizingSignature
+                                            ? L.tr("签名中...", "簽章中...", "Signing...")
+                                            : L.tr("一键本机固定签名并重启", "一鍵本機固定簽章並重啟", "Bind Local Cert & Relaunch"),
+                                        systemImage: "signature"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                }
+                                .controlSize(.small)
+                                .disabled(prefs.isStabilizingSignature)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(
+                            (prefs.signatureAnchor.isStableCertificateAnchored ? MacLimparTheme.emeraldSafe : MacLimparTheme.amberGold).opacity(0.08)
+                        ))
+
+                        if let feedback = prefs.fdaManualCheckFeedback {
+                            Text(feedback)
+                                .font(.caption)
+                                .foregroundColor(prefs.hasFullDiskAccess ? MacLimparTheme.emeraldSafe : MacLimparTheme.azulejoBlue)
                         }
                     }
                 }
