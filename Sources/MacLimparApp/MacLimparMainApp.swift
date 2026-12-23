@@ -39,10 +39,12 @@ public final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        GhostTCCPurgeEngine.synchronousCleanupAllStubsOnExit()
         let keepAliveInMenuBar = AppPreferencesStore.shared.keepResidentInMenuBar || DocSnapshotService.shared.isMonitoringEnabled
         if keepAliveInMenuBar {
-            // Even if hiding to menu bar on window close, immediately surrender ephemeral root privileges when main window closes!
+            // Even if hiding to menu bar on window close, immediately surrender ephemeral root privileges & temporary stubs!
             Task { @MainActor in
+                StartupAndBackgroundService.shared.dismissGhostGuideModalAndCleanupStubs(refreshAfterDismiss: false)
                 EphemeralRootSessionManager.shared.surrenderRootSession()
             }
         }
@@ -50,6 +52,7 @@ public final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        GhostTCCPurgeEngine.synchronousCleanupAllStubsOnExit()
         EphemeralRootSessionManager.synchronousSurrenderOnExit()
     }
 
@@ -322,8 +325,17 @@ public struct MainWorkspaceRootView: View {
                 TrashCompletionSummaryModal(summary: summary)
             }
 
+            if let ghostCtx = startupService.activeGhostGuideModal {
+                GhostPermissionGuideModal(context: ghostCtx)
+            }
+
             if prefs.showFDAGuideModal {
                 FullDiskAccessWizardModal()
+            }
+        }
+        .onReceive(startupService.$ghostModalAutoCloseBanner) { msg in
+            if let text = msg {
+                appState.statusBanner = text
             }
         }
         .task {
@@ -988,6 +1000,254 @@ public struct TrashCompletionSummaryModal: View {
                     .stroke(MacLimparTheme.emeraldSafe.opacity(0.28), lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.32), radius: 22, x: 0, y: 10)
+        }
+    }
+}
+
+
+// MARK: - Live Top-Sorting Stub Materializer & 100% Physical TCC.db True-Delete Monitor ("零假隐藏 · 替身显形物理真删")
+public struct GhostPermissionGuideModal: View {
+    public let context: UnresolvedGhostGuideContext
+    @ObservedObject var startupService = StartupAndBackgroundService.shared
+    @ObservedObject var appState = AppState.shared
+    @ObservedObject var L = LocalizationManager.shared
+
+    public init(context: UnresolvedGhostGuideContext) {
+        self.context = context
+    }
+
+    public var body: some View {
+        let deletedCount = context.entries.filter { context.liveStatusesByClient[$0.clientIdentifier] == .physicallyDeleted }.count
+
+        return ZStack {
+            Color.black.opacity(0.46)
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(MacLimparTheme.azulejoBlue.opacity(0.16))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "scope")
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundColor(MacLimparTheme.azulejoBlue)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.tr(
+                            "替身显形 · 底层 TCC.db 物理真删向导（已完成 \(deletedCount)/\(context.entries.count)）",
+                            "替身顯形 · 底層 TCC.db 物理真刪精靈（已完成 \(deletedCount)/\(context.entries.count)）",
+                            "Live Stub Materializer · Physical TCC.db Delete (\(deletedCount)/\(context.entries.count))"
+                        ))
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+
+                        if context.autoClearedCount > 0 {
+                            Text(L.tr("✅ 已在后台静默物理抹除 \(context.autoClearedCount) 项；以下 \(context.entries.count) 项受 Apple 防篡改锁限制，需点一次「−」减号物理真删：",
+                                      "✅ 已在背景靜默物理抹除 \(context.autoClearedCount) 項；以下 \(context.entries.count) 項受 Apple 防篡改鎖限制，需點一次「−」減號物理真刪：",
+                                      "✅ Silently wiped \(context.autoClearedCount) row(s); remaining \(context.entries.count) require clicking '−' once in System Settings:"))
+                                .font(.caption)
+                                .foregroundColor(MacLimparTheme.emeraldSafe)
+                        } else {
+                            Text(L.tr("绝不假隐藏！实时监控系统 TCC.db 数据库，物理删光后临时替身 1 秒内自动销毁",
+                                      "絕不假隱藏！即時監控系統 TCC.db 資料庫，物理刪光後臨時替身 1 秒內自動銷毀",
+                                      "Zero fake hiding! Live-monitors TCC.db and auto-destroys temporary stubs within 1s of deletion"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        startupService.dismissGhostGuideModalAndCleanupStubs()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(.secondary)
+                            .padding(4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L.tr("🎯 为什么之前找不到、现在能 100% 彻底删干净了？",
+                              "🎯 為什麼之前找不到、現在能 100% 徹底刪乾淨了？",
+                              "🎯 How Live Stub Materialization Restores Your Mac to 100% Clean:"))
+                        .font(.caption.bold())
+                        .foregroundColor(MacLimparTheme.azulejoBlue)
+
+                    Text(L.tr(
+                        "1. 系统设置默认会隐藏已卸载软件，导致您看不见也删不掉。MacLimpar 现已生成带 `! [点减号真删]` 前缀的临时空壳替身，强制让它在对应子页面列表的【最顶部第 1 行】重新显形！\n2. 点击下方【打开子页面去点「−」真删 ↗】，选中该替身并点击列表左下角的「−」减号（注意：点左下角减号才是从数据库物理删除，不要只关右侧开关）。一旦删掉，本窗口 1 秒内自动变绿并销毁替身，恢复至从未安装过该软件的纯净状态！",
+                        "1. 系統設定預設會隱藏已卸載軟體，導致您看不見也刪不掉。MacLimpar 現已生成帶 `! [點減號真刪]` 前綴的臨時空殼替身，強制讓它在對應子頁面清單的【最頂部第 1 行】重新顯形！\n2. 點擊下方【打開子頁面去點「−」真刪 ↗】，選中該替身並點擊清單左下角的「−」減號（注意：點左下角減號才是從資料庫物理刪除，不要只關右側開關）。一旦刪掉，本視窗 1 秒內自動變綠並銷毀替身，恢復至從未安裝過該軟體的純淨狀態！",
+                        "1. macOS hides uninstalled apps in System Settings. MacLimpar temporarily materialized an inert `! [Click Minus]` stub so it appears right at Row #1!\n2. Open the sub-pane below, select the stub, and click the '−' (minus) button at the bottom-left of the table (do not just toggle off the switch). Within 1 second, MacLimpar verifies 0 rows in TCC.db and auto-destroys the temporary stub!"
+                    ))
+                    .font(.caption)
+                    .foregroundColor(.primary.opacity(0.88))
+                }
+                .padding(11)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(MacLimparTheme.azulejoBlue.opacity(0.08)))
+
+                WheelFriendlyScrollList(spacing: 9) {
+                    ForEach(context.entries) { entry in
+                        let status = context.liveStatusesByClient[entry.clientIdentifier] ?? .waitingForMinusClick
+                        let visibleStubName = context.materializedNamesByClient[entry.clientIdentifier] ?? entry.displayTitle
+                        let targets = GhostTCCPurgeEngine.subpaneTargets(for: entry, L: L)
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                ghostLiveStatusBadge(status)
+
+                                Text(L.tr("在列表中找：", "在清單中找：", "Select in list:"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+
+                                Text(visibleStubName)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(status == .physicallyDeleted ? MacLimparTheme.emeraldSafe : .primary)
+                                    .lineLimit(1)
+
+                                Spacer()
+
+                                if status != .physicallyDeleted {
+                                    Button(L.tr("复制名称", "複製名稱", "Copy Name")) {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(visibleStubName, forType: .string)
+                                        appState.statusBanner = L.tr("已复制：\(visibleStubName)", "已複製：\(visibleStubName)", "Copied: \(visibleStubName)")
+                                    }
+                                    .controlSize(.mini)
+                                }
+                            }
+
+                            if status == .switchedOffNeedsMinusClick {
+                                Text(L.tr("🟡 检测到您刚关掉了开关，但数据库记录还在：请继续选中该行，点击列表左下角的「−」减号即可彻底物理删光！",
+                                          "🟡 檢測到您剛關掉了開關，但資料庫紀錄還在：請繼續選中該行，點擊清單左下角的「−」減號即可徹底物理刪光！",
+                                          "🟡 Switch was turned OFF, but the row is still in TCC.db: select it and click '−' (minus) at bottom-left to delete completely!"))
+                                    .font(.caption.bold())
+                                    .foregroundColor(Color(red: 0.85, green: 0.45, blue: 0.04))
+                            }
+
+                            if status != .physicallyDeleted {
+                                ForEach(targets) { target in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "folder.badge.gearshape")
+                                                .font(.caption)
+                                                .foregroundColor(MacLimparTheme.amberGold)
+                                            Text(target.subpanePathLabel)
+                                                .font(.caption.weight(.semibold))
+                                            Spacer()
+
+                                            Button(L.tr("刷新设置列表 ↗", "刷新設定清單 ↗", "Reload Settings ↗")) {
+                                                Task {
+                                                    await GhostTCCPurgeEngine.openSubpaneRefreshingSettingsIfNeeded(
+                                                        target.deepLinkURLString,
+                                                        forceRestartSettings: true
+                                                    )
+                                                }
+                                            }
+                                            .controlSize(.mini)
+                                            .help(L.tr("若系统设置此前已打开并缓存了旧列表，点此自动重启系统设置并刷新出第 1 行替身",
+                                                       "若系統設定此前已打開並快取了舊清單，點此自動重啟系統設定並刷新出第 1 行替身",
+                                                       "Restarts System Settings so it reloads the freshly materialized top-row stub"))
+
+                                            Button(L.tr("打开子页面去点「−」真删 ↗", "打開子頁面去點「−」真刪 ↗", "Open Sub-Pane & Click '−' ↗")) {
+                                                Task {
+                                                    await GhostTCCPurgeEngine.openSubpaneRefreshingSettingsIfNeeded(
+                                                        target.deepLinkURLString,
+                                                        forceRestartSettings: false
+                                                    )
+                                                }
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .tint(MacLimparTheme.azulejoBlue)
+                                            .controlSize(.mini)
+                                        }
+
+                                        if let hint = target.subpaneHintNote {
+                                            Text("   ↳ \(hint)")
+                                                .font(.system(size: 11))
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.04)))
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(status == .physicallyDeleted ? MacLimparTheme.emeraldSafe.opacity(0.10) : Color(NSColor.controlBackgroundColor))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(status == .physicallyDeleted ? MacLimparTheme.emeraldSafe.opacity(0.45) : Color.primary.opacity(0.09), lineWidth: 1)
+                        )
+                    }
+                }
+                .frame(height: min(295, CGFloat(max(130, context.entries.count * 120))))
+
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(L.tr("正在每秒实时监控 TCC.db 底层变化（删完自动收起并清理全部临时替身）...",
+                                  "正在每秒即時監控 TCC.db 底層變化（刪完自動收起並清理全部臨時替身）...",
+                                  "Live-monitoring TCC.db every 1s (auto-destroys stubs & closes once wiped)..."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        startupService.dismissGhostGuideModalAndCleanupStubs()
+                    } label: {
+                        Text(L.tr("关闭并立即清理临时替身", "關閉並立即清理臨時替身", "Close & Clean Up Stubs"))
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(width: 720)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(NSColor.windowBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.30), radius: 22, x: 0, y: 10)
+        }
+    }
+
+    @ViewBuilder
+    private func ghostLiveStatusBadge(_ status: GhostRowLiveStatus) -> some View {
+        switch status {
+        case .waitingForMinusClick:
+            Text(L.tr("🟠 待点「−」减号", "🟠 待點「−」減號", "🟠 Click '−'"))
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(MacLimparTheme.amberGold.opacity(0.16))
+                .foregroundColor(Color(red: 0.82, green: 0.44, blue: 0.04))
+                .clipShape(Capsule())
+        case .switchedOffNeedsMinusClick:
+            Text(L.tr("🟡 需点左下角「−」", "🟡 需點左下角「−」", "🟡 Click '−' Below"))
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(MacLimparTheme.coralAlert.opacity(0.16))
+                .foregroundColor(MacLimparTheme.coralAlert)
+                .clipShape(Capsule())
+        case .physicallyDeleted:
+            Text(L.tr("✅ 已物理抹除 · 替身已自毁", "✅ 已物理抹除 · 替身已自毀", "✅ Physically Wiped"))
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(MacLimparTheme.emeraldSafe.opacity(0.18))
+                .foregroundColor(MacLimparTheme.emeraldSafe)
+                .clipShape(Capsule())
         }
     }
 }

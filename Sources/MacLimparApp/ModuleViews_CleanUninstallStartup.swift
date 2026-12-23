@@ -857,7 +857,7 @@ public struct StartupBackgroundView: View {
     }
 
     private var filteredProtectionAudit: [ProtectionAuditEntry] {
-        service.protectionAuditEntries.filter { entry in
+        service.visibleProtectionAuditEntries.filter { entry in
             (!vm.showHighRiskOnlyInAudit || entry.isActionableRisk) &&
             entry.matchesSearch(appState.globalSearchText)
         }
@@ -873,9 +873,9 @@ public struct StartupBackgroundView: View {
                 Picker("", selection: $vm.tab) {
                     Text(L.tr("开机自启 (\(filteredStartups.count))", "開機自啟 (\(filteredStartups.count))", "Startups (\(filteredStartups.count))")).tag(0)
                     Text(L.tr("活跃背景 (\(filteredProcesses.count))", "活躍背景 (\(filteredProcesses.count))", "Processes (\(filteredProcesses.count))")).tag(1)
-                    Text(L.tr("越权与自保 (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))",
-                              "越權與自保 (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))",
-                              "Protection (\(service.actionableProtectionRisksCount)/\(service.protectionAuditEntries.count))")).tag(2)
+                    Text(L.tr("越权与自保 (\(service.actionableProtectionRisksCount)/\(service.visibleProtectionAuditEntries.count))",
+                              "越權與自保 (\(service.actionableProtectionRisksCount)/\(service.visibleProtectionAuditEntries.count))",
+                              "Protection (\(service.actionableProtectionRisksCount)/\(service.visibleProtectionAuditEntries.count))")).tag(2)
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 450)
@@ -1112,14 +1112,37 @@ public struct StartupBackgroundView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Toggle(isOn: $vm.showHighRiskOnlyInAudit) {
-                    Text(L.tr("仅看后台运行与高危项 (\(service.actionableProtectionRisksCount))",
-                              "僅看背景執行與高危項 (\(service.actionableProtectionRisksCount))",
-                              "Active & High-Risk Only (\(service.actionableProtectionRisksCount))"))
+                    Text(L.tr("仅看关注项 (\(service.actionableProtectionRisksCount))",
+                              "僅看關注項 (\(service.actionableProtectionRisksCount))",
+                              "Alerts Only (\(service.actionableProtectionRisksCount))"))
                         .font(.caption.weight(.medium))
                 }
                 .toggleStyle(.button)
+
+                if service.visibleOrphanGhostCount > 0 {
+                    Button {
+                        Task {
+                            let msg = await service.purgeAllOrphanedGhosts()
+                            appState.statusBanner = msg
+                        }
+                    } label: {
+                        Label(
+                            service.isBatchPurgingGhosts
+                                ? L.tr("正在物理抹除残留记录...", "正在物理抹除殘留紀錄...", "Wiping TCC.db Ghosts...")
+                                : L.tr("一键物理真删卸载残留 (\(service.visibleOrphanGhostCount))",
+                                       "一鍵物理真刪卸載殘留 (\(service.visibleOrphanGhostCount))",
+                                       "True-Delete Ghost Records (\(service.visibleOrphanGhostCount))"),
+                            systemImage: "sparkles"
+                        )
+                        .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(MacLimparTheme.azulejoBlue)
+                    .controlSize(.small)
+                    .disabled(service.isBatchPurgingGhosts)
+                }
 
                 Spacer()
 
@@ -1301,17 +1324,19 @@ public struct StartupBackgroundView: View {
                                    "Open System Settings > General > Login Items & Extensions"))
                     }
 
-                    if entry.hasTCCDatabaseGrants && entry.isBundleIDClient {
-                        Button(L.tr("撤销权限", "撤銷權限", "Revoke")) {
+                    if entry.hasTCCDatabaseGrants || entry.riskKind == .orphanedGhostGrant {
+                        Button(entry.riskKind == .orphanedGhostGrant
+                               ? L.tr("彻底真删", "徹底真刪", "True Delete")
+                               : L.tr("撤销权限", "撤銷權限", "Revoke")) {
                             Task {
                                 let msg = await service.resetTCCPermissions(for: entry)
                                 appState.statusBanner = msg
                             }
                         }
                         .controlSize(.small)
-                        .help(L.tr("调用 tccutil 撤销隐私授权（若受 SIP 锁死将为您打开系统隐私设置）",
-                                   "呼叫 tccutil 撤銷隱私授權（若受 SIP 鎖死將為您打開系統隱私設定）",
-                                   "Revoke TCC permissions (opens System Settings if SIP-locked)"))
+                        .help(L.tr("从系统底层 TCC.db 物理抹除此权限记录（若受 Apple CLI 锁死，自动生成置顶显形替身供点「−」减号 100% 物理真删，零假隐藏）",
+                                   "從系統底層 TCC.db 物理抹除此權限紀錄（若受 Apple CLI 鎖死，自動生成置頂顯形替身供點「−」減號 100% 物理真刪，零假隱藏）",
+                                   "Physically deletes this record from TCC.db (materializes a top-row stub if CLI-locked so '-' removes it completely)"))
                     }
 
                     if entry.hostAppPath != nil || !entry.linkedStartupLabels.isEmpty {
@@ -1369,9 +1394,9 @@ public struct StartupBackgroundView: View {
             )
         case .orphanedGhostGrant:
             HoverExplainBadge(
-                label: L.tr("👻 幽灵权限", "👻 幽靈權限", "👻 Ghost TCC"),
+                label: L.tr("👻 卸载残留记录(无进程)", "👻 卸載殘留紀錄(無進程)", "👻 Stale Record (0 PID)"),
                 color: MacLimparTheme.amberGold,
-                tooltipTitle: L.tr("软件已删但权限残留", "軟體已刪但權限殘留", "App Removed, Grant Remains"),
+                tooltipTitle: L.tr("并非正在运行的进程（0 CPU / 0 内存）", "並非正在執行的行程（0 CPU / 0 記憶體）", "Dead SQLite Row — Zero Running Process"),
                 tooltipBody: entry.humanExplanation
             )
         case .authorizedManualApp:

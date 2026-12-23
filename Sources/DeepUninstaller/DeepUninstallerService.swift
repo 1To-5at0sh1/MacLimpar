@@ -63,10 +63,13 @@ public final class DeepUninstallerService {
             for root in roots {
                 if let items = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                     for item in items {
+                        if item.lastPathComponent == "MacLimpar_TCC_Cleanup" { continue }
                         if item.pathExtension == "app" {
                             appURLs.insert(item)
                         } else if let sub = try? FileManager.default.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                            for s in sub where s.pathExtension == "app" { appURLs.insert(s) }
+                            for s in sub where s.pathExtension == "app" && !s.path.contains("MacLimpar_TCC_Cleanup") {
+                                appURLs.insert(s)
+                            }
                         }
                     }
                 }
@@ -83,7 +86,7 @@ public final class DeepUninstallerService {
                 mdfind.waitUntilExit()
                 if let out = String(data: data, encoding: .utf8) {
                     for line in out.components(separatedBy: .newlines) where line.hasPrefix("/Applications/") || line.hasPrefix("\(NSHomeDirectory())/") {
-                        if !line.contains("/System/") && !line.contains(".Trash") && !line.contains("/Contents/") {
+                        if !line.contains("/System/") && !line.contains(".Trash") && !line.contains("/Contents/") && !line.contains("MacLimpar_TCC_Cleanup") {
                             appURLs.insert(URL(fileURLWithPath: line))
                         }
                     }
@@ -96,7 +99,9 @@ public final class DeepUninstallerService {
             for (idx, url) in arr.enumerated() {
                 if reporter?.isCancelled == true { return [] }
                 reporter?.report(0.15 + 0.80 * (Double(idx + 1) / Double(total)), url.lastPathComponent)
-                guard let plist = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+                guard !url.path.contains("MacLimpar_TCC_Cleanup"),
+                      let plist = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+                      (plist["MacLimparEphemeralGhostStub"] as? Bool) != true,
                       let bid = plist["CFBundleIdentifier"] as? String,
                       !bid.hasPrefix("com.apple.") else { continue }
                 let name = (plist["CFBundleDisplayName"] as? String)

@@ -198,7 +198,12 @@ public final class StartupAndBackgroundService: ObservableObject {
     @Published public private(set) var newStartupItemsCount: Int = 0
     @Published public private(set) var isScanning: Bool = false
     @Published public private(set) var busyActionIDs: Set<String> = []
+    @Published public private(set) var isBatchPurgingGhosts: Bool = false
+    @Published public var activeGhostGuideModal: UnresolvedGhostGuideContext? = nil
+    @Published public var ghostModalAutoCloseBanner: String? = nil
 
+    private static let legacyMutedGhostsDefaultsKey = "maclimpar.pref.muted_sip_ghosts"
+    private var ghostLivePollTask: Task<Void, Never>? = nil
     private let frozenLedgerURL: URL
     private let vaultDirURL: URL
     private let vaultRecordsURL: URL
@@ -230,10 +235,93 @@ public final class StartupAndBackgroundService: ObservableObject {
             }
             self.vaultRecords = map
         }
+        // Clear any legacy fake-hide preference and clean up any previous crash stub leftovers
+        UserDefaults.standard.removeObject(forKey: Self.legacyMutedGhostsDefaultsKey)
+        GhostTCCPurgeEngine.cleanupStaleStubsFromPreviousSession()
+    }
+
+    public var visibleProtectionAuditEntries: [ProtectionAuditEntry] {
+        protectionAuditEntries
     }
 
     public var actionableProtectionRisksCount: Int {
         protectionAuditEntries.filter { $0.isActionableRisk }.count
+    }
+
+    public var visibleOrphanGhostCount: Int {
+        protectionAuditEntries.filter { $0.riskKind == .orphanedGhostGrant }.count
+    }
+
+    @MainActor
+    public func presentGhostGuideModalWithLiveWatcher(_ context: UnresolvedGhostGuideContext) {
+        ghostModalAutoCloseBanner = nil
+        activeGhostGuideModal = context
+        ghostLivePollTask?.cancel()
+
+        ghostLivePollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self = self, var currentCtx = self.activeGhostGuideModal else { break }
+
+                var anyChanged = false
+                for entry in currentCtx.entries {
+                    let prevStatus = currentCtx.liveStatusesByClient[entry.clientIdentifier] ?? .waitingForMinusClick
+                    if prevStatus == .physicallyDeleted { continue }
+
+                    let liveRows = ProtectionAndTCCAuditor.queryLiveTCCAuthValues(
+                        client: entry.clientIdentifier,
+                        rawServiceKeys: entry.rawServiceKeys
+                    )
+                    let nextStatus: GhostRowLiveStatus
+                    if liveRows.isEmpty {
+                        nextStatus = .physicallyDeleted
+                        // Immediately destroy this item's materialized stub the instant TCC.db drops to 0 rows!
+                        GhostTCCPurgeEngine.destroyStub(forClient: entry.clientIdentifier)
+                    } else if liveRows.values.contains(where: { $0 >= 2 }) {
+                        nextStatus = .waitingForMinusClick
+                    } else {
+                        nextStatus = .switchedOffNeedsMinusClick
+                    }
+
+                    if nextStatus != prevStatus {
+                        currentCtx.liveStatusesByClient[entry.clientIdentifier] = nextStatus
+                        anyChanged = true
+                    }
+                }
+
+                if anyChanged {
+                    self.activeGhostGuideModal = currentCtx
+                    if currentCtx.allPhysicallyDeleted {
+                        GhostTCCPurgeEngine.synchronousCleanupAllStubsOnExit()
+                        await self.refreshAll(waitIfBusy: true)
+                        try? await Task.sleep(nanoseconds: 850_000_000)
+                        if self.activeGhostGuideModal?.id == currentCtx.id {
+                            let L = LocalizationManager.shared
+                            self.ghostModalAutoCloseBanner = L.tr(
+                                "🎉 已从系统底层 TCC.db 100% 物理抹除全部残留（0 残留，临时替身已自动销毁，恢复至未安装前状态）！",
+                                "🎉 已從系統底層 TCC.db 100% 物理抹除全部殘留（0 殘留，臨時替身已自動銷毀，恢復至未安裝前狀態）！",
+                                "🎉 100% physically wiped from TCC.db (0 leftover rows; temporary stubs auto-destroyed)!"
+                            )
+                            self.dismissGhostGuideModalAndCleanupStubs(refreshAfterDismiss: false)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    public func dismissGhostGuideModalAndCleanupStubs(refreshAfterDismiss: Bool = true) {
+        ghostLivePollTask?.cancel()
+        ghostLivePollTask = nil
+        activeGhostGuideModal = nil
+        GhostTCCPurgeEngine.synchronousCleanupAllStubsOnExit()
+        if refreshAfterDismiss {
+            Task { @MainActor in
+                await self.refreshAll(waitIfBusy: true)
+            }
+        }
     }
 
     private func saveFrozenLedgerAndVault() {
@@ -1016,44 +1104,52 @@ public final class StartupAndBackgroundService: ObservableObject {
             )
         }
 
-        guard auditEntry.isBundleIDClient else {
-            AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
-            return L.tr("路径型系统权限需在系统设置 -> 隐私与安全性中手动关闭（已为您打开）。",
-                        "路徑型系統權限需在系統設定 -> 隱私權與安全性中手動關閉（已為您打開）。",
-                        "Binary-path grants must be toggled off in System Settings > Privacy & Security (opened).")
-        }
-
-        let bid = auditEntry.clientIdentifier
-        let beforeKeys = Set(auditEntry.rawServiceKeys.filter { $0 != "SystemExtension" && $0 != "RogueImmutableFlag" })
-
-        _ = try? await ConcurrencyLimiter.shared.runUtility {
-            SafeSubprocessRunner.run(executable: "/usr/bin/tccutil", arguments: ["reset", "All", bid], timeoutSeconds: 4.0, captureStderr: true)
-        }
-
+        let outcome = await GhostTCCPurgeEngine.purgeOrMaterializeGhosts(entries: [auditEntry])
         await refreshAll(waitIfBusy: true)
 
-        let afterEntry = protectionAuditEntries.first { $0.id == auditEntry.id }
-        let afterKeys = Set((afterEntry?.rawServiceKeys ?? []).filter { $0 != "SystemExtension" && $0 != "RogueImmutableFlag" })
-
-        if afterKeys.isEmpty {
+        if let unresolved = outcome.unresolvedContext {
+            presentGhostGuideModalWithLiveWatcher(unresolved)
             return L.tr(
-                "✅ 已成功撤销 \(auditEntry.displayTitle) (\(bid)) 的隐私与权限记录！",
-                "✅ 已成功撤銷 \(auditEntry.displayTitle) (\(bid)) 的隱私與權限紀錄！",
-                "✅ Successfully revoked TCC permissions for \(auditEntry.displayTitle) (\(bid))!"
-            )
-        } else if afterKeys.count < beforeKeys.count {
-            AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
-            return L.tr(
-                "已清除用户层权限；剩余 \(afterKeys.count) 项属 macOS SIP 保护的系统层开关，已打开【隐私与安全性】请选中后点左下角 (−) 移除。",
-                "已清除使用者層權限；剩餘 \(afterKeys.count) 項屬 macOS SIP 保護的系統層開關，已打開【隱私權與安全性】請選中後點左下角 (−) 移除。",
-                "Cleared user-level grants; select remaining SIP system item(s) in Privacy & Security (opened) and click (−) to remove."
+                "🎯 已生成置顶显形替身！按弹窗打开对应子页面，选中第 1 行替身点「−」减号即可从底层 TCC.db 彻底物理抹除（删完替身自动自毁）！",
+                "🎯 已生成置頂顯形替身！按彈窗打開對應子頁面，選中第 1 行替身點「−」減號即可從底層 TCC.db 徹底物理抹除（刪完替身自動自毀）！",
+                "🎯 Materialized top-row stub! Click '−' in System Settings to physically delete from TCC.db (stub auto-destructs)!"
             )
         } else {
-            AppPreferencesStore.shared.openPrivacyAndSecuritySettings()
             return L.tr(
-                "该系统级记录受 macOS SIP 保护，已为您打开【隐私与安全性】，选中该项后点击列表左下角减号 (−) 即可彻底删除。",
-                "該系統級紀錄受 macOS SIP 保護，已為您打開【隱私權與安全性】，選中該項後點擊清單左下角減號 (−) 即可徹底刪除。",
-                "SIP-protected system entry; select it in Privacy & Security (opened) and click the minus (−) button at bottom-left."
+                "✅ 已从系统底层 TCC.db 彻底物理抹除「\(auditEntry.displayTitle)」的权限记录（0 残留）！",
+                "✅ 已從系統底層 TCC.db 徹底物理抹除「\(auditEntry.displayTitle)」的權限紀錄（0 殘留）！",
+                "✅ Physically deleted TCC.db permission records for \(auditEntry.displayTitle) (0 leftover rows)!"
+            )
+        }
+    }
+
+    /// 1-Click Batch Physical Ghost Record Wiper ("一键物理真删卸载残留记录 · 零假隐藏")
+    @MainActor
+    public func purgeAllOrphanedGhosts() async -> String {
+        let L = LocalizationManager.shared
+        let ghosts = protectionAuditEntries.filter { $0.riskKind == .orphanedGhostGrant }
+        guard !ghosts.isEmpty, !isBatchPurgingGhosts else {
+            return L.tr("当前没有待清理的卸载残留记录。", "目前沒有待清理的卸載殘留紀錄。", "No ghost records to purge.")
+        }
+
+        isBatchPurgingGhosts = true
+        defer { isBatchPurgingGhosts = false }
+
+        let outcome = await GhostTCCPurgeEngine.purgeOrMaterializeGhosts(entries: ghosts)
+        await refreshAll(waitIfBusy: true)
+
+        if let unresolved = outcome.unresolvedContext {
+            presentGhostGuideModalWithLiveWatcher(unresolved)
+            return L.tr(
+                "已静默物理抹除 \(outcome.clearedCount) 项；剩余 \(unresolved.entries.count) 项已为您生成置顶显形替身，在设置点「−」减号即可 100% 物理真删！",
+                "已靜默物理抹除 \(outcome.clearedCount) 項；剩餘 \(unresolved.entries.count) 項已為您生成置頂顯形替身，在設定點「−」減號即可 100% 物理真刪！",
+                "Physically wiped \(outcome.clearedCount); materialized top-row stubs for \(unresolved.entries.count) remaining item(s)!"
+            )
+        } else {
+            return L.tr(
+                "🎉 已从系统底层 TCC.db 100% 物理抹除全部 \(outcome.clearedCount) 项卸载残留（与未安装前完全一致）！",
+                "🎉 已從系統底層 TCC.db 100% 物理抹除全部 \(outcome.clearedCount) 項卸載殘留（與未安裝前完全一致）！",
+                "🎉 100% physically deleted all \(outcome.clearedCount) ghost records from TCC.db!"
             )
         }
     }

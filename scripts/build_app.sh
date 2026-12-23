@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP_NAME="MacLimpar"
 BUNDLE_ID="org.maclimpar.app"
-VERSION="1.8.0"
+VERSION="1.9.1"
 INSTALL_DIR="/Applications/${APP_NAME}.app"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
@@ -73,7 +73,7 @@ cat > "${STAGE_APP}/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>19</string>
+    <string>21</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSArchitecturePriority</key>
@@ -98,6 +98,7 @@ else
 fi
 
 # Remove duplicate stray .app bundles so Launchpad/Spotlight only ever see /Applications/MacLimpar.app
+rm -rf "${HOME}/Applications/MacLimpar_TCC_Cleanup" 2>/dev/null || true
 for DUP_PATH in "${PWD}/dist/${APP_NAME}.app" "${HOME}/Applications/${APP_NAME}.app" "${HOME}/Downloads/${APP_NAME}.app"; do
   if [ -e "${DUP_PATH}" ]; then
     if [ -x "${LSREG}" ]; then

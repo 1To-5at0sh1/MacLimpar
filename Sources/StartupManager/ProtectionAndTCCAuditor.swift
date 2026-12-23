@@ -143,7 +143,58 @@ public enum ProtectionAndTCCAuditor {
         let service: String
         let client: String
         let clientType: Int
+        let authValue: Int
         let scopeLabel: String
+    }
+
+    private struct TCCReadBatch {
+        let grants: [RawTCCGrant]
+        let openedOK: Bool
+    }
+
+    private struct ClassifiedServiceMeta {
+        let humanBadge: String
+        let isProtectionOverride: Bool
+    }
+
+    private struct ClientServiceAccumulator {
+        var isBundleID: Bool
+        var rawServices: Set<String>
+        var labels: [String]
+        var hasOverride: Bool
+        var hasAllowedGrant: Bool
+    }
+
+    /// Live physical SQLite check against BOTH System and User `TCC.db` (including `auth_value == 0` disabled rows!).
+    /// Returns `[rawServiceKey: maxAuthValue]`:
+    /// - Empty dictionary = **0 rows exist in `TCC.db` (100% physically deleted, identical to never having installed the app!)**.
+    /// - Value `0` = Switch was turned OFF in System Settings, but the SQLite row still exists (user needs to click `−` minus button to physically delete).
+    /// - Value `2` or `3` = Still granted in `TCC.db`.
+    public static func queryLiveTCCAuthValues(client: String, rawServiceKeys: [String]) -> [String: Int] {
+        let targetKeys = Set(rawServiceKeys.filter { $0 != "SystemExtension" && $0 != "RogueImmutableFlag" })
+        guard !targetKeys.isEmpty else { return [:] }
+
+        let home = NSHomeDirectory()
+        let sysRows = readTCCDatabaseReadOnly(
+            path: "/Library/Application Support/com.apple.TCC/TCC.db",
+            scopeLabel: "System",
+            includeDeniedRows: true
+        ).grants
+        let usrRows = readTCCDatabaseReadOnly(
+            path: "\(home)/Library/Application Support/com.apple.TCC/TCC.db",
+            scopeLabel: "User",
+            includeDeniedRows: true
+        ).grants
+
+        var found: [String: Int] = [:]
+        for row in (sysRows + usrRows) where row.client == client && targetKeys.contains(row.service) {
+            if let prev = found[row.service] {
+                found[row.service] = max(prev, row.authValue)
+            } else {
+                found[row.service] = row.authValue
+            }
+        }
+        return found
     }
 
     public static func auditAll(
@@ -155,22 +206,39 @@ public enum ProtectionAndTCCAuditor {
         let L = LocalizationManager.shared
         let home = NSHomeDirectory()
 
-        let sysTCC = readTCCDatabaseReadOnly(path: "/Library/Application Support/com.apple.TCC/TCC.db", scopeLabel: "System")
-        let usrTCC = readTCCDatabaseReadOnly(path: "\(home)/Library/Application Support/com.apple.TCC/TCC.db", scopeLabel: "User")
+        let sysTCC = readTCCDatabaseReadOnly(
+            path: "/Library/Application Support/com.apple.TCC/TCC.db",
+            scopeLabel: "System",
+            includeDeniedRows: true
+        )
+        let usrTCC = readTCCDatabaseReadOnly(
+            path: "\(home)/Library/Application Support/com.apple.TCC/TCC.db",
+            scopeLabel: "User",
+            includeDeniedRows: true
+        )
         let tccReadable = sysTCC.openedOK || usrTCC.openedOK
 
-        var clientServices: [String: (isBundleID: Bool, rawServices: Set<String>, labels: [String], hasOverride: Bool)] = [:]
+        var clientServices: [String: ClientServiceAccumulator] = [:]
 
         for grant in (sysTCC.grants + usrTCC.grants) {
             if isIgnoredSystemOrSelfClient(grant.client) { continue }
             guard let classified = classifyHighPrivilegeService(grant.service, L: L) else { continue }
 
-            var cur = clientServices[grant.client] ?? (grant.clientType == 0, Set<String>(), [], false)
+            var cur = clientServices[grant.client] ?? ClientServiceAccumulator(
+                isBundleID: grant.clientType == 0,
+                rawServices: Set<String>(),
+                labels: [],
+                hasOverride: false,
+                hasAllowedGrant: false
+            )
+            if grant.authValue >= 2 {
+                cur.hasAllowedGrant = true
+            }
             if !cur.rawServices.contains(grant.service) {
                 cur.rawServices.insert(grant.service)
                 cur.labels.append(classified.humanBadge)
             }
-            if classified.isProtectionOverride {
+            if classified.isProtectionOverride && grant.authValue >= 2 {
                 cur.hasOverride = true
             }
             clientServices[grant.client] = cur
@@ -186,7 +254,14 @@ public enum ProtectionAndTCCAuditor {
                 let cols = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
                 if let bid = cols.first(where: { $0.contains(".") && !$0.hasPrefix("(") && !$0.hasPrefix("com.apple.") }) {
                     if isIgnoredSystemOrSelfClient(bid) { continue }
-                    var cur = clientServices[bid] ?? (true, Set<String>(), [], true)
+                    var cur = clientServices[bid] ?? ClientServiceAccumulator(
+                        isBundleID: true,
+                        rawServices: Set<String>(),
+                        labels: [],
+                        hasOverride: true,
+                        hasAllowedGrant: true
+                    )
+                    cur.hasAllowedGrant = true
                     if !cur.rawServices.contains("SystemExtension") {
                         cur.rawServices.insert("SystemExtension")
                         cur.labels.insert(sysExtBadge, at: 0)
@@ -197,11 +272,18 @@ public enum ProtectionAndTCCAuditor {
             }
         }
 
-        // 2. Also correlate any live `/Library/SystemExtensions/...` processes from `ps` (catches Camera Extensions like OBS!)
+        // 2. Correlate live `/Library/SystemExtensions/...` processes from `ps` (catches Camera Extensions like OBS!)
         for proc in backgroundProcesses where proc.isSystemExtension {
             let key = proc.systemExtensionBundleID ?? proc.name
             if isIgnoredSystemOrSelfClient(key) { continue }
-            var cur = clientServices[key] ?? (key.contains("."), Set<String>(), [], true)
+            var cur = clientServices[key] ?? ClientServiceAccumulator(
+                isBundleID: key.contains("."),
+                rawServices: Set<String>(),
+                labels: [],
+                hasOverride: true,
+                hasAllowedGrant: true
+            )
+            cur.hasAllowedGrant = true
             if !cur.rawServices.contains("SystemExtension") {
                 cur.rawServices.insert("SystemExtension")
                 cur.labels.insert(sysExtBadge, at: 0)
@@ -230,9 +312,13 @@ public enum ProtectionAndTCCAuditor {
                 for p in lockedForThisItem { set.insert(p) }
                 immutableByClient[key] = set
                 if clientServices[key] == nil {
-                    clientServices[key] = (!key.hasPrefix("/"), Set(["RogueImmutableFlag"]), [
-                        L.tr("chflags 防删自保锁", "chflags 防刪自保鎖", "Immutable Self-Lock (uchg/schg)")
-                    ], false)
+                    clientServices[key] = ClientServiceAccumulator(
+                        isBundleID: !key.hasPrefix("/"),
+                        rawServices: Set(["RogueImmutableFlag"]),
+                        labels: [L.tr("chflags 防删自保锁", "chflags 防刪自保鎖", "Immutable Self-Lock (uchg/schg)")],
+                        hasOverride: false,
+                        hasAllowedGrant: true
+                    )
                 }
             }
         }
@@ -245,14 +331,12 @@ public enum ProtectionAndTCCAuditor {
 
             let matchedApp: InstalledAppBundle? = {
                 if info.isBundleID {
-                    // Prefer longest prefix match (e.g. `com.obsproject.obs-studio.mac-camera-extension` -> `com.obsproject.obs-studio`)
                     let candidates = installedApps.filter {
                         let bid = $0.bundleID.lowercased()
                         return bid == lowerClient || lowerClient.hasPrefix(bid + ".") || bid.hasPrefix(lowerClient + ".")
                     }
                     return candidates.max(by: { $0.bundleID.count < $1.bundleID.count })
                         ?? installedApps.first {
-                            // Also match shared vendor reverse-DNS prefix (`at.obdev.littlesnitch.*`)
                             let bidParts = $0.bundleID.lowercased().split(separator: ".")
                             let cliParts = lowerClient.split(separator: ".")
                             return bidParts.count >= 3 && cliParts.count >= 3 && bidParts.prefix(3) == cliParts.prefix(3)
@@ -338,15 +422,31 @@ public enum ProtectionAndTCCAuditor {
 
             let existsOnDisk: Bool = {
                 if matchedApp != nil || !livePIDs.isEmpty || hasSysExtProcess { return true }
-                if !info.isBundleID { return FileManager.default.fileExists(atPath: client) }
+                if !info.isBundleID {
+                    // Do NOT treat our own temporary materialized stub binary as a real installed program!
+                    if GhostTCCPurgeEngine.isActiveMaterializedStubPath(client) {
+                        return false
+                    }
+                    return FileManager.default.fileExists(atPath: client)
+                }
                 if linkedStartups.contains(where: {
-                    if let exe = $0.executablePath, FileManager.default.fileExists(atPath: exe) { return true }
+                    if let exe = $0.executablePath,
+                       !GhostTCCPurgeEngine.isActiveMaterializedStubPath(exe),
+                       FileManager.default.fileExists(atPath: exe) {
+                        return true
+                    }
                     return FileManager.default.fileExists(atPath: $0.plistOrSourcePath)
                 }) {
                     return true
                 }
                 return false
             }()
+
+            // If the app IS still installed on disk and ALL its TCC rows are turned OFF/denied (auth_value < 2), skip it;
+            // If the app was UNINSTALLED (!existsOnDisk), surface even disabled (auth_value == 0) leftover rows so they can be physically wiped!
+            if existsOnDisk && !info.hasAllowedGrant && lockedPaths.isEmpty && !hasSysExtProcess {
+                continue
+            }
 
             let displayTitle: String = {
                 if let app = matchedApp {
@@ -355,7 +455,12 @@ public enum ProtectionAndTCCAuditor {
                     }
                     return app.name
                 }
-                if let v = vendorHint { return v.app }
+                if let v = vendorHint {
+                    if info.isBundleID {
+                        return "\(v.app) (\(client))"
+                    }
+                    return "\(v.app) (\(URL(fileURLWithPath: client).lastPathComponent))"
+                }
                 if !info.isBundleID { return URL(fileURLWithPath: client).lastPathComponent }
                 return client
             }()
@@ -413,9 +518,9 @@ public enum ProtectionAndTCCAuditor {
                     )
                 case .orphanedGhostGrant:
                     return L.tr(
-                        "主程序已卸载，但 TCC 权限库仍残留其授权；点【撤销权限】即可清理。",
-                        "主程式已移除，但 TCC 權限庫仍殘留其授權；點【撤銷權限】即可清理。",
-                        "App is uninstalled, yet its elevated grant lingers in TCC.db; click Revoke to clear."
+                        "该旧软件早已卸载（当前无任何后台进程运行，0 内存占用），仅系统 TCC.db 还留着残留记录；点右侧【彻底真删】即可从系统数据库物理抹除。",
+                        "該舊軟體早已卸載（目前無任何背景行程執行，0 記憶體佔用），僅系統 TCC.db 還留著殘留紀錄；點右側【徹底真刪】即可從系統資料庫物理抹除。",
+                        "Already uninstalled (0 running processes, 0 RAM); stale row lingers in TCC.db — click True Delete to wipe physically."
                     )
                 case .authorizedManualApp:
                     return L.tr(
@@ -430,9 +535,9 @@ public enum ProtectionAndTCCAuditor {
                 ? L.tr("macOS 系统延伸功能 (/Library/SystemExtensions) 受内核 SIP 保护，无法打勾直删或用 kill 杀死；点击【延伸开关 ↗】在“登录项与延伸功能”中关掉开关即可彻底停止后台常驻。",
                        "macOS 系統延伸功能 (/Library/SystemExtensions) 受核心 SIP 保護，無法打勾直刪或用 kill 殺死；點擊【延伸開關 ↗】在「登入項目與延伸功能」中關掉開關即可徹底停止背景常駐。",
                        "System Extensions in /Library/SystemExtensions are SIP-protected and auto-respawn if killed; toggle them OFF in System Settings > Login Items & Extensions.")
-                : L.tr("【停止并休眠】立即终止后台偷跑进程并禁止开机自启；【撤销权限】调用官方 tccutil 撤销特权；如有独立 plist 可在左侧打勾移入垃圾桶。",
-                       "【停止並休眠】立即終止背景偷跑行程並禁止開機自啟；【撤銷權限】呼叫官方 tccutil 撤銷特權；如有獨立 plist 可在左側打勾移入垃圾桶。",
-                       "Stop & Freeze halts active daemons/PIDs; Revoke resets TCC grants; Checkbox stages standalone startup plists to Trash.")
+                : L.tr("【停止并休眠】立即终止后台偷跑进程并禁止开机自启；【彻底真删 / 撤销权限】从系统底层 TCC.db 物理抹除权限记录，恢复至未安装状态。",
+                       "【停止並休眠】立即終止背景偷跑行程並禁止開機自啟；【徹底真刪 / 撤銷權限】從系統底層 TCC.db 物理抹除權限紀錄，恢復至未安裝狀態。",
+                       "Stop & Freeze halts active daemons/PIDs; True Delete / Revoke physically wipes TCC.db permission rows.")
 
             let aliases = ([displayTitle, client] + (vendorHint?.aliases ?? []) + ["override", "tcc", "protection", "sysext", "extension", "越权", "越權", "自保", "幽灵", "幽靈"])
 
@@ -475,23 +580,25 @@ public enum ProtectionAndTCCAuditor {
         return ProtectionAuditResult(entries: sorted, tccDatabaseReadable: tccReadable)
     }
 
-    private static func readTCCDatabaseReadOnly(path: String, scopeLabel: String) -> (grants: [RawTCCGrant], openedOK: Bool) {
+    private static func readTCCDatabaseReadOnly(path: String, scopeLabel: String, includeDeniedRows: Bool) -> TCCReadBatch {
         let testFD = Darwin.open(path, O_RDONLY)
         guard testFD >= 0 else {
-            return ([], false)
+            return TCCReadBatch(grants: [], openedOK: false)
         }
         Darwin.close(testFD)
 
         var handle: OpaquePointer?
         var stmt: OpaquePointer?
-        let query = "SELECT service, client, client_type, auth_value FROM access WHERE auth_value IN (2, 3);"
+        let query = includeDeniedRows
+            ? "SELECT service, client, client_type, auth_value FROM access;"
+            : "SELECT service, client, client_type, auth_value FROM access WHERE auth_value IN (2, 3);"
 
         if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
            sqlite3_prepare_v2(handle, query, -1, &stmt, nil) == SQLITE_OK {
             let rows = stepAllGrants(stmt: stmt, scopeLabel: scopeLabel)
             sqlite3_finalize(stmt)
             sqlite3_close(handle)
-            return (rows, true)
+            return TCCReadBatch(grants: rows, openedOK: true)
         }
         if let st = stmt { sqlite3_finalize(st); stmt = nil }
         if let h = handle { sqlite3_close(h); handle = nil }
@@ -503,11 +610,11 @@ public enum ProtectionAndTCCAuditor {
             let rows = stepAllGrants(stmt: stmt, scopeLabel: scopeLabel)
             sqlite3_finalize(stmt)
             sqlite3_close(handle)
-            return (rows, true)
+            return TCCReadBatch(grants: rows, openedOK: true)
         }
         if let st = stmt { sqlite3_finalize(st) }
         if let h = handle { sqlite3_close(h) }
-        return ([], false)
+        return TCCReadBatch(grants: [], openedOK: false)
     }
 
     private static func stepAllGrants(stmt: OpaquePointer?, scopeLabel: String) -> [RawTCCGrant] {
@@ -518,7 +625,8 @@ public enum ProtectionAndTCCAuditor {
             let service = String(cString: sC)
             let client = String(cString: cC)
             let cType = Int(sqlite3_column_int(stmt, 2))
-            list.append(RawTCCGrant(service: service, client: client, clientType: cType, scopeLabel: scopeLabel))
+            let aVal = Int(sqlite3_column_int(stmt, 3))
+            list.append(RawTCCGrant(service: service, client: client, clientType: cType, authValue: aVal, scopeLabel: scopeLabel))
         }
         return list
     }
@@ -532,35 +640,35 @@ public enum ProtectionAndTCCAuditor {
         return false
     }
 
-    private static func classifyHighPrivilegeService(_ rawService: String, L: LocalizationManager) -> (humanBadge: String, isProtectionOverride: Bool)? {
+    private static func classifyHighPrivilegeService(_ rawService: String, L: LocalizationManager) -> ClassifiedServiceMeta? {
         let lower = rawService.lowercased()
 
         if lower.contains("override") || lower.contains("protection") || lower.contains("bypass") || lower.contains("devicecontrol") {
-            return (L.tr("🚨 系统与应用保护覆写", "🚨 系統與應用保護覆寫", "🚨 Protection Override"), true)
+            return ClassifiedServiceMeta(humanBadge: L.tr("🚨 系统与应用保护覆写", "🚨 系統與應用保護覆寫", "🚨 Protection Override"), isProtectionOverride: true)
         }
         if lower.contains("endpointsecurity") {
-            return (L.tr("🚨 终端安全底层拦截", "🚨 終端安全底層攔截", "🚨 Endpoint Security"), true)
+            return ClassifiedServiceMeta(humanBadge: L.tr("🚨 终端安全底层拦截", "🚨 終端安全底層攔截", "🚨 Endpoint Security"), isProtectionOverride: true)
         }
         if lower.contains("sysadminfiles") {
-            return (L.tr("🚨 系统管理员配置改写", "🚨 系統管理員設定改寫", "🚨 SysAdmin Override"), true)
+            return ClassifiedServiceMeta(humanBadge: L.tr("🚨 系统管理员配置改写", "🚨 系統管理員設定改寫", "🚨 SysAdmin Override"), isProtectionOverride: true)
         }
         if lower.contains("systempolicyappbundles") || lower.contains("systempolicyappdata") {
-            return (L.tr("应用防删/跨应用改写", "應用防刪/跨應用改寫", "App Management"), false)
+            return ClassifiedServiceMeta(humanBadge: L.tr("应用防删/跨应用改写", "應用防刪/跨應用改寫", "App Management"), isProtectionOverride: false)
         }
         if lower.contains("systempolicyallfiles") {
-            return (L.tr("完全磁盘访问", "完全磁碟取用", "Full Disk Access"), false)
+            return ClassifiedServiceMeta(humanBadge: L.tr("完全磁盘访问", "完全磁碟取用", "Full Disk Access"), isProtectionOverride: false)
         }
         if lower.contains("accessibility") {
-            return (L.tr("辅助功能全局操控", "輔助使用全域操控", "Accessibility"), false)
+            return ClassifiedServiceMeta(humanBadge: L.tr("辅助功能全局操控", "輔助使用全域操控", "Accessibility"), isProtectionOverride: false)
         }
         if lower.contains("listenevent") || lower.contains("postevent") {
-            return (L.tr("键盘输入监听", "鍵盤輸入監聽", "Input Monitoring"), false)
+            return ClassifiedServiceMeta(humanBadge: L.tr("键盘输入监听", "鍵盤輸入監聽", "Input Monitoring"), isProtectionOverride: false)
         }
         if lower.contains("screencapture") {
-            return (L.tr("屏幕录制截取", "螢幕錄製擷取", "Screen Recording"), false)
+            return ClassifiedServiceMeta(humanBadge: L.tr("屏幕录制截取", "螢幕錄製擷取", "Screen Recording"), isProtectionOverride: false)
         }
         if lower.contains("developertool") {
-            return (L.tr("开发者调试注入", "開發者除錯注入", "Developer Tool"), false)
+            return ClassifiedServiceMeta(humanBadge: L.tr("开发者调试注入", "開發者除錯注入", "Developer Tool"), isProtectionOverride: false)
         }
         return nil
     }
